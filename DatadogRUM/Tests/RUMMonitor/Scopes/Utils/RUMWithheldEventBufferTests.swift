@@ -67,15 +67,19 @@ class RUMWithheldEventBufferTests: XCTestCase {
     }
 
     /// As small as an action gets, so that the count limit binds before the byte budget does.
-    private func action(on viewID: String) -> RUMActionEvent {
+    private func action(on viewID: String, named name: String? = nil, date: Int64 = 0) -> RUMActionEvent {
+        var action: [String: Any] = ["type": "custom"]
+        if let name = name {
+            action["target"] = ["name": name]
+        }
         let json: [String: Any] = [
             "_dd": [String: Any](),
             "application": ["id": "a"],
-            "date": 0,
+            "date": date,
             "session": ["id": "s", "type": "user"],
             "type": "action",
             "view": ["id": viewID, "url": ""],
-            "action": ["type": "custom"]
+            "action": action
         ]
         return try! JSONDecoder().decode(RUMActionEvent.self, from: JSONSerialization.data(withJSONObject: json))
     }
@@ -241,6 +245,63 @@ class RUMWithheldEventBufferTests: XCTestCase {
         let summary = release(at: start)
         XCTAssertEqual(summary.eventsCount, 1, "the history before them is untouched")
         XCTAssertEqual(summary.droppedCount, 1)
+    }
+
+    // MARK: - Same-named actions
+
+    func testItKeepsOnlyTheNewestActionsOfTheSameName() {
+        var oldestDiscarded = false
+        hold(view("v1", date: 1), at: start)
+        hold(action(on: "v1", named: "tap", date: 0), at: start, completion: { oldestDiscarded = true })
+        (1...Constants.sameActionLimit).forEach { hold(action(on: "v1", named: "tap", date: Int64($0)), at: start) }
+
+        let summary = release(at: start)
+
+        XCTAssertEqual(
+            writer.events(ofType: RUMActionEvent.self).map { $0.date },
+            (1...Int64(Constants.sameActionLimit)).map { $0 },
+            "the oldest of the same name goes"
+        )
+        XCTAssertEqual(summary.droppedCount, 1)
+        XCTAssertTrue(oldestDiscarded, "the completion of a dropped action is not left hanging")
+    }
+
+    func testTheSameActionLimitIsPerName_caseSensitive() {
+        hold(view("v1", date: 1), at: start)
+        (0..<Constants.sameActionLimit).forEach { _ in
+            hold(action(on: "v1", named: "tap"), at: start)
+            hold(action(on: "v1", named: "Tap"), at: start)
+            hold(action(on: "v1", named: "scroll"), at: start)
+        }
+
+        let summary = release(at: start)
+
+        XCTAssertEqual(summary.eventsCount, 3 * Constants.sameActionLimit)
+        XCTAssertEqual(summary.droppedCount, 0)
+    }
+
+    func testActionsWithoutANameAreNotLimited() {
+        hold(view("v1", date: 1), at: start)
+        (0..<(Constants.sameActionLimit + 10)).forEach { _ in hold(action(on: "v1"), at: start) }
+
+        let summary = release(at: start)
+
+        XCTAssertEqual(summary.eventsCount, Constants.sameActionLimit + 10)
+        XCTAssertEqual(summary.droppedCount, 0)
+    }
+
+    func testAViewLeftEmptyByTheSameActionLimitGoesToo() {
+        var oldViewDiscarded = false
+        hold(view("old", date: 1), at: start, completion: { oldViewDiscarded = true })
+        hold(action(on: "old", named: "tap"), at: start)
+        hold(view("new", date: 2), at: start)
+        (0..<Constants.sameActionLimit).forEach { _ in hold(action(on: "new", named: "tap"), at: start) }
+
+        _ = release(at: start)
+
+        XCTAssertEqual(writer.events(ofType: RUMViewEvent.self).map { $0.view.id }, ["new"])
+        XCTAssertEqual(writer.events(ofType: RUMActionEvent.self).count, Constants.sameActionLimit)
+        XCTAssertTrue(oldViewDiscarded)
     }
 
     // MARK: - Release

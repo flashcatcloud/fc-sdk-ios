@@ -12,6 +12,7 @@
 ### Fixed
 
 - `DDRUMConfiguration.beforeSampling` (Objective-C) now leaves the incoming rate in place when the block returns an object that is not an `NSNumber`. Objective-C does not check the declared return type, so such a block crashed session creation (for example an `NSArray`) or, for an `NSString`, was read as its numeric value, `@"abc"` as 0, which stopped collection.
+- A session kept only because it reports an error (`sessionOnError`) keeps at most the 20 newest actions with the same target name (after the action event mapper, case-sensitive) of the minute before the error, so an action repeated over and over no longer pushes the rest of that minute out. Actions without a name are not limited.
 
 ---
 
