@@ -18,6 +18,12 @@ internal struct CrashReportReceiver: FeatureMessageReceiver {
         let realDateNow: Date
         /// Time between crash and application launch
         let timeSinceAppStart: TimeInterval?
+        /// FLASHCAT FORK - whether the crash is reported later than the intake accepts its date, see
+        /// `FatalErrorBuilder.Constants.maxEventAge`. Judged on the device clock, which dated the crash.
+        let isLate: Bool
+
+        /// The date the crash is reported with: when it happened, or when it is reported for a late one.
+        var reportedDate: Date { isLate ? realDateNow : realCrashDate }
     }
 
     /// RUM feature scope.
@@ -117,6 +123,11 @@ internal struct CrashReportReceiver: FeatureMessageReceiver {
     /// - Returns: always `true` for a crash: declining it on purpose is a decision, and the sender keeps a crash only
     ///   when no receiver handles it at all.
     private func send(report: DDCrashReport, with context: CrashContext, completion: @escaping (CrashReportOutcome) -> Void) -> Bool {
+        // FLASHCAT FORK - a crash that came before its context was saved, or reported by an SDK that predates the crash
+        // id, is identified by its report instead, so that processing it again reports the same error, session and view.
+        var context = context
+        context.crashId = context.crashId ?? report.meta.incidentIdentifier
+
         // The `crashReport.crashDate` uses system `Date` collected at the moment of crash, so we need to adjust it
         // to the server time before processing. Following use of the current correction is not ideal (it's not the correction
         // from the moment of crash), but this is the best approximation we can get.
@@ -132,7 +143,8 @@ internal struct CrashReportReceiver: FeatureMessageReceiver {
             crashDate: crashDate,
             realCrashDate: crashDate.addingTimeInterval(currentTimeCorrection),
             realDateNow: dateProvider.now.addingTimeInterval(currentTimeCorrection),
-            timeSinceAppStart: timeSinceAppStart
+            timeSinceAppStart: timeSinceAppStart,
+            isLate: dateProvider.now.timeIntervalSince(crashDate) > FatalErrorBuilder.Constants.maxEventAge
         )
 
         // FLASHCAT FORK - read once, for this whole crash. The controller updates these on its own
@@ -206,14 +218,24 @@ internal struct CrashReportReceiver: FeatureMessageReceiver {
         bypassConsent: Bool,
         completion: @escaping (CrashReportOutcome) -> Void
     ) {
-        if FatalErrorBuilder.canSendView(lastRUMViewEvent, errorDate: crashTimings.realCrashDate, now: crashTimings.realDateNow) {
-            send(crashReport: crashReport, crashContext: crashContext, to: lastRUMViewEvent, using: crashTimings, bypassConsent: bypassConsent, completion: completion)
+        if crashTimings.isLate {
+            // FLASHCAT FORK - the session is past what the intake accepts, so the crash is reported in a session of its
+            // own, closed, dated when it is reported. It keeps the view's name, its user and its sampling: age changes
+            // how the crash is delivered, not how it was collected. That view stands for the whole session, so it is
+            // always sent.
+            let standalone = FatalErrorBuilder.StandaloneIdentity(
+                sessionID: derivedID(of: crashContext, kind: .session),
+                viewID: derivedID(of: crashContext, kind: .view)
+            )
+            send(crashReport: crashReport, crashContext: crashContext, to: lastRUMViewEvent, standalone: standalone, using: crashTimings, bypassConsent: bypassConsent, completion: completion)
+        } else if FatalErrorBuilder.canSendView(lastRUMViewEvent, errorDate: crashTimings.realCrashDate, now: crashTimings.realDateNow) {
+            send(crashReport: crashReport, crashContext: crashContext, to: lastRUMViewEvent, standalone: nil, using: crashTimings, bypassConsent: bypassConsent, completion: completion)
         } else {
             // We know it is too late for sending RUM view to previous RUM session as it is now stale on backend.
             // To avoid inconsistency, we only send the RUM error.
             DD.logger.debug("Sending crash as RUM error.")
             featureScope.eventWriteContext(bypassConsent: bypassConsent) { context, writer in
-                let builder = createFatalErrorBuilder(context: context, crash: crashReport, crashContext: crashContext, crashDate: crashTimings.realCrashDate, timeSinceAppStart: crashTimings.timeSinceAppStart)
+                let builder = createFatalErrorBuilder(context: context, crash: crashReport, crashContext: crashContext, crashTimings: crashTimings)
                 let rumError = builder.createRUMError(with: lastRUMViewEvent)
 
                 if let mappedError = self.eventsMapper.map(event: rumError) {
@@ -250,6 +272,8 @@ internal struct CrashReportReceiver: FeatureMessageReceiver {
         )
 
         let newRUMView: RUMViewEvent?
+        // FLASHCAT FORK - derived from the crash, so a crash processed again reports the same view.
+        let viewUUID = derivedID(of: crashContext, kind: .view)
 
         switch handlingRule {
         case .handleInApplicationLaunchView:
@@ -261,6 +285,7 @@ internal struct CrashReportReceiver: FeatureMessageReceiver {
                 url: RUMOffViewEventsHandlingRule.Constants.applicationLaunchViewURL,
                 startDate: crashTimings.realCrashDate,
                 sessionUUID: RUMUUID(rawValue: lastRUMSessionState.sessionUUID), // link it to previous RUM Session
+                viewUUID: viewUUID,
                 context: crashContext,
                 hasReplay: lastRUMSessionState.didStartWithReplay,
                 sampledForError: lastRUMSessionState.sampledForError == true,
@@ -276,6 +301,7 @@ internal struct CrashReportReceiver: FeatureMessageReceiver {
                 url: RUMOffViewEventsHandlingRule.Constants.backgroundViewURL,
                 startDate: crashTimings.realCrashDate,
                 sessionUUID: RUMUUID(rawValue: lastRUMSessionState.sessionUUID), // link it to previous RUM Session
+                viewUUID: viewUUID,
                 context: crashContext,
                 hasReplay: lastRUMSessionState.didStartWithReplay,
                 sampledForError: lastRUMSessionState.sampledForError == true,
@@ -289,7 +315,14 @@ internal struct CrashReportReceiver: FeatureMessageReceiver {
         }
 
         if let newRUMView = newRUMView {
-            send(crashReport: crashReport, crashContext: crashContext, to: newRUMView, using: crashTimings, bypassConsent: canBypassConsent(crashContext), completion: completion)
+            // FLASHCAT FORK - a late crash is reported in a session of its own, as when it has a view.
+            let standalone = crashTimings.isLate
+                ? FatalErrorBuilder.StandaloneIdentity(
+                    sessionID: derivedID(of: crashContext, kind: .session),
+                    viewID: viewUUID
+                )
+                : nil
+            send(crashReport: crashReport, crashContext: crashContext, to: newRUMView, standalone: standalone, using: crashTimings, bypassConsent: canBypassConsent(crashContext), completion: completion)
         } else {
             completion(.processed)
         }
@@ -311,7 +344,14 @@ internal struct CrashReportReceiver: FeatureMessageReceiver {
         // background too, whether or not Background Events Tracking is enabled (see `sendCrashReportToPreviousSession()`).
         // The new session it creates was drawn by the sampler before getting here, and kept on error
         // when the draw missed and `sessionOnError` is on.
+        //
+        // FLASHCAT FORK - the session and its view are derived from the crash, so a crash processed again reports the
+        // same ones, and the view stands on its own: nothing else will ever update that session.
         let isAppInForeground = crashContext.lastIsAppInForeground
+        let standalone = FatalErrorBuilder.StandaloneIdentity(
+            sessionID: derivedID(of: crashContext, kind: .session),
+            viewID: derivedID(of: crashContext, kind: .view)
+        )
         let newRUMView = createNewRUMViewEvent(
             named: isAppInForeground
                 ? RUMOffViewEventsHandlingRule.Constants.applicationLaunchViewName
@@ -320,7 +360,8 @@ internal struct CrashReportReceiver: FeatureMessageReceiver {
                 ? RUMOffViewEventsHandlingRule.Constants.applicationLaunchViewURL
                 : RUMOffViewEventsHandlingRule.Constants.backgroundViewURL,
             startDate: crashTimings.realCrashDate,
-            sessionUUID: uuidGenerator.generateUnique(), // create new RUM session
+            sessionUUID: standalone.sessionID, // create new RUM session
+            viewUUID: standalone.viewID,
             context: crashContext,
             // As the crash occurred after initializing SDK but before starting the first view,
             // we can't know if Session Replay was configured. However, lack of view implies
@@ -331,15 +372,17 @@ internal struct CrashReportReceiver: FeatureMessageReceiver {
             under: remoteRates
         )
 
-        send(crashReport: crashReport, crashContext: crashContext, to: newRUMView, using: crashTimings, bypassConsent: canBypassConsent(crashContext), completion: completion)
+        send(crashReport: crashReport, crashContext: crashContext, to: newRUMView, standalone: standalone, using: crashTimings, bypassConsent: canBypassConsent(crashContext), completion: completion)
     }
 
     /// Sends given `CrashReport` by linking it to given `rumView` and updating view counts accordingly.
+    /// - Parameter standalone: FLASHCAT FORK - the identity the view takes when it stands on its own.
     /// - Parameter completion: called once the events are written.
     private func send(
         crashReport: DDCrashReport,
         crashContext: CrashContext,
         to rumView: RUMViewEvent,
+        standalone: FatalErrorBuilder.StandaloneIdentity?,
         using crashTimings: AdjustedCrashTimings,
         bypassConsent: Bool,
         completion: @escaping (CrashReportOutcome) -> Void
@@ -347,8 +390,8 @@ internal struct CrashReportReceiver: FeatureMessageReceiver {
         DD.logger.debug("Updating RUM view with crash report.")
 
         featureScope.eventWriteContext(bypassConsent: bypassConsent) { context, writer in
-            let builder = createFatalErrorBuilder(context: context, crash: crashReport, crashContext: crashContext, crashDate: crashTimings.realCrashDate, timeSinceAppStart: crashTimings.timeSinceAppStart)
-            let updatedRUMView = builder.updateRUMViewWithError(rumView)
+            let builder = createFatalErrorBuilder(context: context, crash: crashReport, crashContext: crashContext, crashTimings: crashTimings)
+            let updatedRUMView = builder.updateRUMViewWithError(rumView, standalone: standalone)
             let rumError = builder.createRUMError(with: updatedRUMView)
 
             let errorToWrite: RUMErrorEvent
@@ -421,17 +464,17 @@ internal struct CrashReportReceiver: FeatureMessageReceiver {
         context: DatadogContext,
         crash: DDCrashReport,
         crashContext: CrashContext,
-        crashDate: Date,
-        timeSinceAppStart: TimeInterval?
+        crashTimings: AdjustedCrashTimings
     ) -> FatalErrorBuilder {
         // FLASHCAT FORK - the crash id drawn when the crashed process started is the error id, so
-        // the engine counts this report and the crash beacon it sent as one crash. Reports from
-        // SDKs that predate it keep a random id.
+        // the engine counts this report and the crash beacon it sent as one crash. A crash without
+        // one is identified by its report (see `send(report:with:)`); a random id is left only for a
+        // report that carries no identifier either.
         var builder = FatalErrorBuilder(
             context: context,
             error: .crash,
             errorUUID: crashContext.crashId.flatMap { UUID(uuidString: $0) }.map { RUMUUID(rawValue: $0) } ?? uuidGenerator.generateUnique(),
-            errorDate: crashDate,
+            errorDate: crashTimings.reportedDate,
             errorType: crash.type,
             errorMessage: crash.message,
             errorStack: crash.stack,
@@ -440,12 +483,39 @@ internal struct CrashReportReceiver: FeatureMessageReceiver {
             errorWasTruncated: crash.wasTruncated,
             errorMeta: crash.meta.toRUMDataFormat,
             additionalAttributes: crash.additionalAttributes.dd.decode(),
-            timeSinceAppStart: timeSinceAppStart
+            timeSinceAppStart: crashTimings.timeSinceAppStart
         )
+        // FLASHCAT FORK - a late crash keeps when it happened, as the device dated it.
+        builder.crashedAt = crashTimings.isLate ? crashTimings.crashDate : nil
         builder.errorBeacon = crashContext.crashBeaconResult.map {
             RUMErrorEvent.Error.Beacon(status: $0.status.rawValue, duration: $0.duration, launchTime: $0.launchTime)
         }
         return builder
+    }
+
+    /// FLASHCAT FORK - what an id derived from a crash identifies.
+    enum DerivedIDKind: String {
+        case session
+        case view
+    }
+
+    /// FLASHCAT FORK - an id derived from the crash, so that a crash processed again (its events were not all written)
+    /// reports the same session and view; a random one for a crash with no id and no report identifier.
+    private func derivedID(of crashContext: CrashContext, kind: DerivedIDKind) -> RUMUUID {
+        crashContext.crashId.map { Self.derivedID(identity: $0, kind: kind) } ?? uuidGenerator.generateUnique()
+    }
+
+    /// FLASHCAT FORK - the id of a given kind derived from a crash id: the same input always gives the same id. A
+    /// name-based UUID (version 5, SHA-1) over a name of its own, so it never equals the crash id it is derived from.
+    static func derivedID(identity: String, kind: DerivedIDKind) -> RUMUUID {
+        let digest = Data("flashcat-late-crash-v1|\(kind.rawValue)|\(identity)".utf8).sha1()
+        var bytes = stride(from: 0, to: 32, by: 2).map { offset -> UInt8 in
+            let start = digest.index(digest.startIndex, offsetBy: offset)
+            return UInt8(digest[start..<digest.index(start, offsetBy: 2)], radix: 16) ?? 0
+        }
+        bytes[6] = bytes[6] & 0x0F | 0x50 // version 5
+        bytes[8] = bytes[8] & 0x3F | 0x80 // RFC 4122 variant
+        return RUMUUID(rawValue: bytes.withUnsafeBufferPointer { NSUUID(uuidBytes: $0.baseAddress) as UUID })
     }
 
     /// Creates new RUM view event.
@@ -454,6 +524,7 @@ internal struct CrashReportReceiver: FeatureMessageReceiver {
         url viewURL: String,
         startDate: Date,
         sessionUUID: RUMUUID,
+        viewUUID: RUMUUID,
         context: CrashContext,
         hasReplay: Bool?,
         sampledForError: Bool,
@@ -461,8 +532,6 @@ internal struct CrashReportReceiver: FeatureMessageReceiver {
         drawnBy drawnSession: RUMSessionState? = nil,
         under remoteRates: RemoteSamplingRates? = nil
     ) -> RUMViewEvent {
-        let viewUUID = uuidGenerator.generateUnique()
-
         // The configuration this view reports. A session that really ran speaks for itself: its
         // own draw is on its stored state, and once the console is setting the rate the init value
         // is the one number we know did not decide it. A session being invented right here —

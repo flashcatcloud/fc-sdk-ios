@@ -445,7 +445,8 @@ class CrashReportReceiverTests: XCTestCase {
 
         // Given
         let currentDate: Date = .mockDecember15th2019At10AMUTC()
-        let crashDate: Date = currentDate.secondsAgo(.random(in: secondsIn4Hours..<TimeInterval.greatestFiniteMagnitude))
+        // Past 23 hours, the crash is reported late instead, see the late crash tests.
+        let crashDate: Date = currentDate.secondsAgo(.random(in: secondsIn4Hours...FatalErrorBuilder.Constants.maxEventAge))
         let activeRUMView: RUMViewEvent = .mockRandomWith(viewIsActive: true, crashCount: 0)
 
         let crashReport: DDCrashReport = .mockWith(date: crashDate)
@@ -634,6 +635,235 @@ class CrashReportReceiverTests: XCTestCase {
 
         // Then
         XCTAssertEqual(featureScope.eventsWritten.count, 0, "Crash must not be send as it the session was rejected by sampler")
+    }
+
+    // MARK: - FLASHCAT FORK - stable ids, and crashes reported later than the intake accepts their date
+
+    private let crashId = "6f9619ff-8b86-d011-b42d-00c04fc964ff"
+    private let lateCrashDate: Date = .mockDecember15th2019At10AMUTC()
+    private var lateReportDate: Date { lateCrashDate.addingTimeInterval(FatalErrorBuilder.Constants.maxEventAge + 60) }
+
+    private func derived(_ kind: CrashReportReceiver.DerivedIDKind, of identity: String? = nil) -> String {
+        CrashReportReceiver.derivedID(identity: identity ?? crashId, kind: kind).toRUMDataFormat
+    }
+
+    /// The events written for a crash, processed by a receiver of its own.
+    private func eventsForCrash(
+        reportedAt now: Date,
+        crashId: String?,
+        incidentIdentifier: String? = nil,
+        lastView: RUMViewEvent? = nil,
+        sessionState: RUMSessionState? = nil,
+        isAppInForeground: Bool = .mockRandom(),
+        serverTimeOffset: TimeInterval = 0
+    ) throws -> (view: RUMViewEvent, error: RUMErrorEvent) {
+        let featureScope = FeatureScopeMock()
+        var context: CrashContext = .mockWith(
+            serverTimeOffset: serverTimeOffset,
+            trackingConsent: .granted,
+            lastRUMViewEvent: lastView,
+            lastRUMSessionState: sessionState,
+            lastIsAppInForeground: isAppInForeground
+        )
+        context.crashId = crashId
+        let receiver: CrashReportReceiver = .mockWith(featureScope: featureScope, dateProvider: RelativeDateProvider(using: now))
+
+        let report: DDCrashReport = .mockWith(date: lateCrashDate, meta: .mockWith(incidentIdentifier: incidentIdentifier))
+        XCTAssertTrue(receiver.receive(message: .payload(Crash(report: report, context: context)), from: NOPDatadogCore()))
+
+        XCTAssertEqual(featureScope.eventsWritten.count, 2)
+        return (
+            try XCTUnwrap(featureScope.eventsWritten(ofType: RUMViewEvent.self).first),
+            try XCTUnwrap(featureScope.eventsWritten(ofType: RUMErrorEvent.self).first)
+        )
+    }
+
+    private func assertStandsAlone(_ view: RUMViewEvent, file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertEqual(view.session.isActive, false, file: file, line: line)
+        XCTAssertEqual(view.view.isActive, false, file: file, line: line)
+        XCTAssertEqual(view.dd.documentVersion, 1, file: file, line: line)
+        XCTAssertEqual(view.view.action.count, 0, file: file, line: line)
+        XCTAssertEqual(view.view.resource.count, 0, file: file, line: line)
+        XCTAssertEqual(view.view.crash?.count, 1, file: file, line: line)
+        XCTAssertEqual(view.view.error.count, 1, file: file, line: line)
+    }
+
+    func testDerivedIDsAreStable_andDifferPerKindAndCrash() {
+        XCTAssertEqual(derived(.session), derived(.session))
+        XCTAssertEqual(derived(.view), derived(.view))
+        XCTAssertNotEqual(derived(.session), derived(.view))
+        XCTAssertNotEqual(derived(.session), derived(.session, of: "7f9619ff-8b86-d011-b42d-00c04fc964ff"))
+        XCTAssertNotEqual(derived(.session), crashId)
+        let session = derived(.session)
+        XCTAssertNotNil(UUID(uuidString: session))
+        XCTAssertEqual(Array(session)[14], "5", "a name-based UUID")
+    }
+
+    func testALateCrashWithAView_isReportedNow_inAClosedSessionOfItsOwn() throws {
+        let lastView: RUMViewEvent = .mockRandomWith(viewIsActive: true, crashCount: 0)
+
+        let (view, error) = try eventsForCrash(reportedAt: lateReportDate, crashId: crashId, lastView: lastView, serverTimeOffset: 5)
+
+        let reportedAt = lateReportDate.addingTimeInterval(5).timeIntervalSince1970.dd.toInt64Milliseconds
+        XCTAssertEqual(error.date, reportedAt, "the intake refuses the crash date")
+        XCTAssertEqual(view.date, reportedAt - 1)
+        XCTAssertEqual(error.crash?.crashedAtMs, lateCrashDate.timeIntervalSince1970.dd.toInt64Milliseconds, "the device time of the crash")
+        XCTAssertEqual(error.error.id, crashId)
+
+        XCTAssertEqual(view.session.id, derived(.session))
+        XCTAssertEqual(view.view.id, derived(.view))
+        XCTAssertEqual(error.session.id, derived(.session))
+        XCTAssertEqual(error.view.id, derived(.view))
+        assertStandsAlone(view)
+
+        XCTAssertEqual(view.view.name, lastView.view.name)
+        XCTAssertEqual(view.view.url, lastView.view.url)
+        XCTAssertEqual(view.dd.configuration?.sessionSampleRate, lastView.dd.configuration?.sessionSampleRate, "age does not change the sampling")
+        XCTAssertEqual(view.session.sampledForError, lastView.session.sampledForError)
+    }
+
+    func testALateCrashCarriesWhenItHappened_inTheIntakeFormat() throws {
+        let (_, error) = try eventsForCrash(reportedAt: lateReportDate, crashId: crashId, lastView: .mockRandomWith(viewIsActive: true, crashCount: 0))
+
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(error)) as? [String: Any])
+        let crash = try XCTUnwrap(json["crash"] as? [String: Any])
+        XCTAssertEqual(crash["crashed_at_ms"] as? Int64, lateCrashDate.timeIntervalSince1970.dd.toInt64Milliseconds)
+    }
+
+    func testALateCrashOfASessionKeptOnError_keepsItsSampling() throws {
+        let lastView = edited(RUMViewEvent.mockRandomWith(viewIsActive: true, crashCount: 0)) {
+            var session = $0["session"] as! [String: Any]
+            session["sampled_for_error"] = true
+            $0["session"] = session
+        }
+
+        let (view, error) = try eventsForCrash(reportedAt: lateReportDate, crashId: crashId, lastView: lastView)
+
+        XCTAssertEqual(view.session.sampledForError, true)
+        XCTAssertEqual(error.dd.configuration?.sessionSampleRate, lastView.dd.configuration?.sessionSampleRate)
+    }
+
+    func testALateCrashWithASessionButNoView_isReportedNow_inASessionOfItsOwn() throws {
+        let sessionState: RUMSessionState = .mockWith(sessionUUID: .mockRandom(), isInitialSession: false, hasTrackedAnyView: true)
+
+        let (view, error) = try eventsForCrash(reportedAt: lateReportDate, crashId: crashId, sessionState: sessionState, isAppInForeground: false)
+
+        XCTAssertEqual(error.date, lateReportDate.timeIntervalSince1970.dd.toInt64Milliseconds)
+        XCTAssertNotNil(error.crash)
+        XCTAssertEqual(view.session.id, derived(.session))
+        XCTAssertEqual(view.view.id, derived(.view))
+        XCTAssertEqual(error.session.id, derived(.session))
+        XCTAssertEqual(view.view.name, RUMOffViewEventsHandlingRule.Constants.backgroundViewName)
+        assertStandsAlone(view)
+    }
+
+    func testALateCrashWithNoSession_isReportedNow_inASessionOfItsOwn() throws {
+        let (view, error) = try eventsForCrash(reportedAt: lateReportDate, crashId: crashId)
+
+        XCTAssertEqual(error.date, lateReportDate.timeIntervalSince1970.dd.toInt64Milliseconds)
+        XCTAssertNotNil(error.crash)
+        XCTAssertEqual(view.session.id, derived(.session))
+        XCTAssertEqual(view.view.id, derived(.view))
+        assertStandsAlone(view)
+    }
+
+    func testACrashWithNoSession_isAClosedSessionOfItsOwn_withStableIDs() throws {
+        let reportedAt = lateCrashDate.addingTimeInterval(60)
+
+        let first = try eventsForCrash(reportedAt: reportedAt, crashId: crashId)
+        let second = try eventsForCrash(reportedAt: reportedAt, crashId: crashId)
+
+        XCTAssertEqual(first.view.session.id, derived(.session))
+        XCTAssertEqual(first.view.view.id, derived(.view))
+        XCTAssertEqual(second.view.session.id, first.view.session.id, "a crash processed again reports the same session")
+        XCTAssertEqual(second.view.view.id, first.view.view.id)
+        XCTAssertEqual(second.error.session.id, first.error.session.id)
+        assertStandsAlone(first.view)
+        XCTAssertEqual(first.error.date, lateCrashDate.timeIntervalSince1970.dd.toInt64Milliseconds)
+        XCTAssertNil(first.error.crash)
+    }
+
+    func testACrashWithASessionButNoView_keepsItsSession_inAViewWithAStableID() throws {
+        let sessionState: RUMSessionState = .mockWith(sessionUUID: .mockRandom(), isInitialSession: false, hasTrackedAnyView: true)
+
+        let first = try eventsForCrash(reportedAt: lateCrashDate.addingTimeInterval(60), crashId: crashId, sessionState: sessionState, isAppInForeground: false)
+        let second = try eventsForCrash(reportedAt: lateCrashDate.addingTimeInterval(60), crashId: crashId, sessionState: sessionState, isAppInForeground: false)
+
+        XCTAssertEqual(first.view.session.id, sessionState.sessionUUID.uuidString.lowercased())
+        XCTAssertEqual(first.view.view.id, derived(.view))
+        XCTAssertEqual(second.view.view.id, first.view.view.id)
+        XCTAssertEqual(first.view.session.isActive, true, "unchanged")
+        XCTAssertNil(first.error.crash)
+    }
+
+    func testALateCrashProcessedAgain_isReportedInTheSameSessionAndView() throws {
+        let lastView: RUMViewEvent = .mockRandomWith(viewIsActive: true, crashCount: 0)
+
+        let first = try eventsForCrash(reportedAt: lateReportDate, crashId: crashId, lastView: lastView)
+        let second = try eventsForCrash(reportedAt: lateReportDate.addingTimeInterval(3_600), crashId: crashId, lastView: lastView)
+
+        XCTAssertEqual(second.view.session.id, first.view.session.id)
+        XCTAssertEqual(second.view.view.id, first.view.view.id)
+        XCTAssertEqual(second.error.error.id, first.error.error.id)
+    }
+
+    func testACrashWithoutCrashId_isIdentifiedByItsReport() throws {
+        // A crash that came before its context was saved has no crash id: its report's own identifier stands in.
+        let incident = "0E9D6A3C-5B1F-4C2D-9A7E-3F8B2C1D4E5A"
+
+        let first = try eventsForCrash(reportedAt: lateCrashDate.addingTimeInterval(60), crashId: nil, incidentIdentifier: incident)
+        let second = try eventsForCrash(reportedAt: lateCrashDate.addingTimeInterval(60), crashId: nil, incidentIdentifier: incident)
+
+        XCTAssertEqual(first.error.error.id, incident.lowercased())
+        XCTAssertEqual(first.view.session.id, derived(.session, of: incident))
+        XCTAssertEqual(first.view.view.id, derived(.view, of: incident))
+        XCTAssertEqual(second.error.error.id, first.error.error.id, "a report processed again reports the same error")
+        XCTAssertEqual(second.view.session.id, first.view.session.id)
+        XCTAssertEqual(second.view.view.id, first.view.view.id)
+    }
+
+    func testCrashesWithoutCrashId_ofDifferentReports_getDifferentIDs() throws {
+        let first = try eventsForCrash(reportedAt: lateReportDate, crashId: nil, incidentIdentifier: "0E9D6A3C-5B1F-4C2D-9A7E-3F8B2C1D4E5A")
+        let second = try eventsForCrash(reportedAt: lateReportDate, crashId: nil, incidentIdentifier: "1F0E7B4D-6C2A-4D3E-8B9F-4A9C3D2E5F6B")
+
+        XCTAssertNotEqual(first.error.error.id, second.error.error.id)
+        XCTAssertNotEqual(first.view.session.id, second.view.session.id)
+        XCTAssertNotEqual(first.view.view.id, second.view.view.id)
+    }
+
+    func testACrashWithACrashId_isIdentifiedByItsCrashId_notItsReport() throws {
+        let (view, error) = try eventsForCrash(reportedAt: lateReportDate, crashId: crashId, incidentIdentifier: "0E9D6A3C-5B1F-4C2D-9A7E-3F8B2C1D4E5A")
+
+        XCTAssertEqual(error.error.id, crashId)
+        XCTAssertEqual(view.session.id, derived(.session))
+        XCTAssertEqual(view.view.id, derived(.view))
+    }
+
+    func testALateCrashWithNoIdentifierAtAll_isReportedInARandomSessionOfItsOwn() throws {
+        let lastView: RUMViewEvent = .mockRandomWith(viewIsActive: true, crashCount: 0)
+
+        let first = try eventsForCrash(reportedAt: lateReportDate, crashId: nil, incidentIdentifier: nil, lastView: lastView)
+        let second = try eventsForCrash(reportedAt: lateReportDate, crashId: nil, incidentIdentifier: nil, lastView: lastView)
+
+        XCTAssertNotNil(UUID(uuidString: first.view.session.id))
+        XCTAssertNotEqual(first.view.session.id, lastView.session.id)
+        XCTAssertNotEqual(first.view.view.id, lastView.view.id)
+        XCTAssertNotEqual(first.view.session.id, second.view.session.id, "nothing to derive it from")
+        assertStandsAlone(first.view)
+    }
+
+    func testControl_aCrashWithAViewNotLate_isReportedAsBefore() throws {
+        let lastView: RUMViewEvent = .mockRandomWith(viewIsActive: true, crashCount: 0)
+
+        let (view, error) = try eventsForCrash(reportedAt: lateCrashDate.addingTimeInterval(60), crashId: crashId, lastView: lastView)
+
+        XCTAssertEqual(error.date, lateCrashDate.timeIntervalSince1970.dd.toInt64Milliseconds)
+        XCTAssertNil(error.crash)
+        XCTAssertEqual(view.session.id, lastView.session.id)
+        XCTAssertEqual(view.view.id, lastView.view.id)
+        XCTAssertEqual(view.dd.documentVersion, lastView.dd.documentVersion + 1)
+        XCTAssertEqual(view.view.action.count, lastView.view.action.count)
+        XCTAssertEqual(view.view.error.count, lastView.view.error.count + 1)
     }
 
     // MARK: - Crashes With No Active View
