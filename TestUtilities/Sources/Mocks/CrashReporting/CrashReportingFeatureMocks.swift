@@ -66,6 +66,7 @@ public class CrashReportingPluginMock: CrashReportingPlugin {
     @ReadWriteLock
     public var readCount = 0
     /// Custom app state data injected to the plugin.
+    @ReadWriteLock
     public var injectedContextData: Data?
     /// Custom backtrace reporter injected to the plugin.
     public var injectedBacktraceReporter: BacktraceReporting?

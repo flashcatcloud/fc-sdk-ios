@@ -139,6 +139,13 @@ public final class DatadogCoreProxy: DatadogCoreProtocol {
 }
 
 extension DatadogCoreProxy {
+    /// How long `currentContext()` waits for the context queue. Tests that assert on its result raise it,
+    /// so a busy machine cannot make the read give up.
+    public var currentContextTimeout: TimeInterval {
+        get { core.currentContextTimeout }
+        set { core.currentContextTimeout = newValue }
+    }
+
     public func flush() {
         core.flush()
     }

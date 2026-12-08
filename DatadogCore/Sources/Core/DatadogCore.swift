@@ -107,6 +107,9 @@ internal final class DatadogCore {
     /// The core context provider.
     internal let contextProvider: DatadogContextProvider
 
+    /// How long `currentContext()` waits for the context queue.
+    var currentContextTimeout: TimeInterval = 0.1
+
     /// Flag defining if background tasks are enabled.
     internal let backgroundTasksEnabled: Bool
 
@@ -447,14 +450,11 @@ extension DatadogCore: DatadogCoreProtocol {
             box.wrappedValue = context
             read.signal()
         }
-        guard read.wait(timeout: .now() + Self.currentContextTimeout) == .success else {
+        guard read.wait(timeout: .now() + currentContextTimeout) == .success else {
             return nil
         }
         return box.wrappedValue
     }
-
-    /// How long `currentContext()` waits for the context queue.
-    static let currentContextTimeout: TimeInterval = 0.1
 
     func scope<Feature>(for featureType: Feature.Type) -> FeatureScope where Feature: DatadogFeature {
         return CoreFeatureScope<Feature>(in: self)
