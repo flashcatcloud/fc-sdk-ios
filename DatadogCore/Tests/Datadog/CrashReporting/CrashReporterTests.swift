@@ -136,7 +136,8 @@ class CrashReporterTests: XCTestCase {
         )
 
         // Then
-        sender.didSendCrashReport = { expectation.fulfill() }
+        // Wait for the read to return, not for the send: the report is only deleted once the send returns.
+        plugin.didReadPendingCrashReports = { expectation.fulfill() }
         feature.start()
 
         waitForExpectations(timeout: 5, handler: nil)
@@ -415,6 +416,8 @@ extension CrashReporterTests {
         let core = makeCore(consent: .granted)
         defer { try? core.flushAndTearDown() }
         let plugin = CrashReportingPluginMock()
+        // `enable()` waits a bounded time for the context queue: raise it, so a busy machine cannot make the read give up.
+        core.currentContextTimeout = 5
 
         try CrashReporting.enableOrThrow(with: plugin, in: core, processingDelay: 60)
 
