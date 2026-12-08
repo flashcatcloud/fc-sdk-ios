@@ -247,12 +247,12 @@ extension RUMViewsHandler: UIViewControllerHandler {
                   let swiftUIViewNameExtractor,
                   let rumViewName = swiftUIViewNameExtractor.extractName(from: viewController),
                   let rumView = swiftUIPredicate.rumView(for: rumViewName) {
-            // TODO: RUM-9888 - Ignore views already tracked manually with view modifiers
+            // Views already tracked with `.trackRUMView(name:)` get no name from the extractor.
             add(
                 view: .init(
                     identity: identity,
                     name: rumView.name,
-                    path: rumView.path ?? viewController.canonicalClassName,
+                    path: rumView.path ?? rumViewName,
                     isUntrackedModal: rumView.isUntrackedModal,
                     attributes: rumView.attributes,
                     instrumentationType: .swiftuiAutomatic
