@@ -7,6 +7,7 @@
 import XCTest
 import DatadogInternal
 import TestUtilities
+import KSCrashRecording
 @testable import DatadogCrashReporting
 // swiftlint:disable duplicate_imports
 #if SPM_BUILD
@@ -193,17 +194,342 @@ class CrashBeaconTests: XCTestCase {
             crashType: "SIGSEGV", crashMessage: nil, sessionId: "s", sessionSampledForError: nil, viewId: "v", viewUrl: "u", viewName: "n",
             usrAnonymousId: "a", usrId: nil, version: "1.0", env: "prod", service: "svc",
             osName: "iOS", osVersion: "18.0", deviceModel: "iPhone16,1", deviceType: "mobile",
-            sdkVersion: "0.8.0", source: "ios"
+            sdkVersion: "0.8.0", source: "ios", sourceType: "ios", arch: "arm64e",
+            crashStack: "0   MyApp 0x0000000000001064 main + 4",
+            crashBinaryImages: [.init(name: "MyApp", uuid: "U", arch: "arm64", isSystem: false, loadAddress: "0x1", maxAddress: "0x2")]
         )
         let json = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(payload)) as? [String: Any])
 
         for key in ["crash_id", "application_id", "launch_time", "date", "crash_type", "session_id", "view_id",
                     "view_url", "view_name", "usr_anonymous_id", "version", "env", "service", "os_name",
-                    "os_version", "device_model", "device_type", "sdk_version", "source"] {
+                    "os_version", "device_model", "device_type", "sdk_version", "source", "source_type", "arch",
+                    "crash_stack", "crash_binary_images"] {
             XCTAssertNotNil(json[key], "missing \(key)")
         }
+        let image = try XCTUnwrap((json["crash_binary_images"] as? [[String: Any]])?.first)
+        XCTAssertEqual(Set(image.keys), ["name", "uuid", "arch", "is_system", "load_address", "max_address"], "The fields of `error.binary_images`")
         XCTAssertNil(json["crash_message"], "An absent field is left out, not sent as null")
         XCTAssertNil(json["session_sampled_for_error"], "An absent field is left out, not sent as null")
+    }
+
+    func testPayloadTakesTheSourceTypeAndArchitectureOfTheLateReport() throws {
+        let beacon = CrashBeacon(crashId: crashId, sender: RequestSenderMock())
+        let source = CrashBeaconSource(url: URL(string: "https://intake.example/crash")!, applicationID: "app")
+
+        let native = beacon.payload(signal: SIGSEGV, context: .mockWith(device: .mockWith(architecture: "arm64e")), source: source)
+        XCTAssertEqual(native.sourceType, "ios")
+        XCTAssertEqual(native.arch, "arm64e")
+
+        let flutter = beacon.payload(signal: SIGSEGV, context: .mockWith(nativeSourceOverride: "flutter"), source: source)
+        XCTAssertEqual(flutter.sourceType, "flutter", "As `FatalErrorBuilder` sets `error.source_type`")
+    }
+
+    // MARK: - Crashed thread stack
+
+    private var anyPayload: CrashBeacon.Payload {
+        CrashBeacon(crashId: crashId, sender: RequestSenderMock())
+            .payload(signal: SIGSEGV, context: .mockAny(), source: CrashBeaconSource(url: URL(string: "https://intake.example/crash")!, applicationID: "app"))
+    }
+
+    private func bodyJSON(stack: CrashStack?) throws -> [String: Any] {
+        let body = try XCTUnwrap(CrashBeacon.body(anyPayload, stack: stack))
+        XCTAssertLessThanOrEqual(body.count, CrashBeacon.maxBodySize)
+        return try XCTUnwrap(JSONSerialization.jsonObject(with: body) as? [String: Any])
+    }
+
+    private func image(_ index: Int) -> CrashBeacon.Payload.BinaryImage {
+        .init(
+            name: "Library\(index)", uuid: UUID().uuidString, arch: "arm64", isSystem: true,
+            loadAddress: String(format: "0x%016llx", index * 0x10000), maxAddress: String(format: "0x%016llx", index * 0x10000 + 0x8000)
+        )
+    }
+
+    func testGivenNoStackRecorded_itSendsTheBeaconWithoutStack() throws {
+        XCTAssertNil(CrashStack.ofCrashedThread(symbolicateInProcess: true), "No fatal crash in this process")
+
+        let json = try bodyJSON(stack: nil)
+
+        XCTAssertNil(json["crash_stack"])
+        XCTAssertNil(json["crash_binary_images"])
+        XCTAssertNotNil(json["crash_id"])
+    }
+
+    func testGivenAStackThatFits_itSendsItWhole() throws {
+        let images = [image(1), image(2)]
+        let stack = CrashStack(
+            frames: [.init(line: "0 a", image: images[0]), .init(line: "1 b", image: images[1]), .init(line: "2 c", image: images[0]), .init(line: "3 ???", image: nil)],
+            isTruncated: false
+        )
+
+        let json = try bodyJSON(stack: stack)
+
+        XCTAssertEqual(json["crash_stack"] as? String, "0 a\n1 b\n2 c\n3 ???")
+        XCTAssertEqual((json["crash_binary_images"] as? [[String: Any]])?.compactMap { $0["name"] as? String }, ["Library1", "Library2"], "Each image once")
+    }
+
+    func testGivenAStackCutShortAtCrashTime_itEndsWithTheTruncationLine() throws {
+        let stack = CrashStack(frames: [.init(line: "0 a", image: nil)], isTruncated: true)
+
+        let json = try bodyJSON(stack: stack)
+
+        XCTAssertEqual(json["crash_stack"] as? String, "0 a\n\t... stack truncated")
+    }
+
+    func testGivenAStackTooLarge_itDropsFramesFromTheBottomWithTheirImages() throws {
+        let frames = (0..<Int(DDCrashBeaconMaxStackFrames)).map { index in
+            CrashStack.Frame(line: String(format: "%-4ld %@", index, String(repeating: "x", count: 300)), image: image(index))
+        }
+        let stack = CrashStack(frames: frames, isTruncated: false)
+
+        let json = try bodyJSON(stack: stack)
+
+        let lines = try XCTUnwrap(json["crash_stack"] as? String).components(separatedBy: "\n")
+        XCTAssertEqual(lines.last, "\t... stack truncated")
+        let kept = lines.dropLast()
+        XCTAssertGreaterThan(kept.count, 0)
+        XCTAssertLessThan(kept.count, frames.count)
+        XCTAssertEqual(Array(kept), frames.prefix(kept.count).map { $0.line }, "The top frames, in order")
+        XCTAssertEqual(
+            (json["crash_binary_images"] as? [[String: Any]])?.compactMap { $0["name"] as? String },
+            frames.prefix(kept.count).compactMap { $0.image?.name },
+            "Only the images of the frames kept"
+        )
+        var oneMore = anyPayload
+        (oneMore.crashStack, oneMore.crashBinaryImages) = stack.trace(keeping: kept.count + 1)
+        XCTAssertGreaterThan(try JSONEncoder().encode(oneMore).count, CrashBeacon.maxBodySize, "It keeps as many frames as fit")
+    }
+
+    func testGivenNoFrameFits_itSendsTheBeaconWithoutStack() throws {
+        let stack = CrashStack(frames: [.init(line: String(repeating: "x", count: 10_000), image: nil)], isTruncated: false)
+
+        let json = try bodyJSON(stack: stack)
+
+        XCTAssertNil(json["crash_stack"])
+    }
+
+    /// The frames the beacon resolves are the lines and images the crash report shows for the same frames: the
+    /// report written from the values KSCrash records for them (`writeBacktrace`, binary images) goes through
+    /// `DatadogCrashReportFilter`.
+    func testItResolvesFramesAsTheCrashReportShowsThem() throws {
+        ksbic_init() // as KSCrash does when it is installed, which a beacon with a stack implies
+        let addresses = Thread.callStackReturnAddresses.prefix(Int(DDCrashBeaconMaxStackFrames)).map { $0.uintValue }
+        XCTAssertGreaterThan(addresses.count, 3)
+
+        for symbolicateInProcess in [true, false] {
+            let stack = CrashStack.resolve(addresses: Array(addresses), isTruncated: false, symbolicateInProcess: symbolicateInProcess)
+            let report = try crashReport(of: Array(addresses), symbolicateInProcess: symbolicateInProcess)
+
+            XCTAssertEqual(stack.trace(keeping: stack.frames.count).stack, report.stack)
+            let reportImages = report.binaryImages.map {
+                CrashBeacon.Payload.BinaryImage(
+                    name: $0.libraryName, uuid: $0.uuid, arch: $0.architecture, isSystem: $0.isSystemLibrary,
+                    loadAddress: $0.loadAddress, maxAddress: $0.maxAddress
+                )
+            }
+            XCTAssertEqual(stack.trace(keeping: stack.frames.count).images, reportImages)
+        }
+        let symbolicated = CrashStack.resolve(addresses: Array(addresses), isTruncated: false, symbolicateInProcess: true)
+        XCTAssertTrue(symbolicated.frames[0].line.contains("testItResolvesFramesAsTheCrashReportShowsThem"), symbolicated.frames[0].line)
+    }
+
+    /// The report KSCrash would write for a crashed thread with these frames, through the filter.
+    private func crashReport(of addresses: [UInt], symbolicateInProcess: Bool) throws -> DDCrashReport {
+        var images: [[String: Any]] = []
+        let frames = addresses.map { address -> [String: Any] in
+            var frame: [String: Any] = ["instruction_addr": NSNumber(value: address)]
+            var info = Dl_info()
+            guard ksdl_dladdr(kssymbolicator_callInstructionAddress(address), &info) else {
+                return frame
+            }
+            if let fileName = info.dli_fname {
+                frame["object_name"] = (String(cString: fileName) as NSString).lastPathComponent
+                var image = KSBinaryImage()
+                if ksdl_binaryImageForHeader(info.dli_fbase, fileName, &image), let uuid = image.uuid,
+                   !images.contains(where: { $0["image_addr"] as? NSNumber == NSNumber(value: image.address) }) {
+                    images.append([
+                        "name": String(cString: fileName),
+                        "image_addr": NSNumber(value: image.address),
+                        "image_size": NSNumber(value: image.size),
+                        "uuid": UUID(uuid: uuid.withMemoryRebound(to: uuid_t.self, capacity: 1) { $0.pointee }).uuidString,
+                        "cpu_type": NSNumber(value: image.cpuType),
+                        "cpu_subtype": NSNumber(value: image.cpuSubType),
+                    ])
+                }
+            }
+            frame["object_addr"] = NSNumber(value: UInt(bitPattern: info.dli_fbase))
+            if let symbolName = info.dli_sname {
+                frame["symbol_name"] = String(cString: symbolName)
+            }
+            frame["symbol_addr"] = NSNumber(value: UInt(bitPattern: info.dli_saddr))
+            return frame
+        }
+        let dict: [String: Any] = [
+            "report": ["timestamp": "2025-10-22T14:14:12Z", "id": "incident"],
+            "system": ["cpu_arch": "arm64"],
+            "crash": [
+                "error": ["signal": ["name": "SIGSEGV"]],
+                "threads": [["index": 0, "crashed": true, "backtrace": ["contents": frames]]],
+            ],
+            "binary_images": images,
+        ]
+        // Through JSON, as reports are read from disk.
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONSerialization.data(withJSONObject: dict)) as? [String: Any])
+        var captured: [CrashReport]?
+        DatadogCrashReportFilter(symbolicateInProcess: symbolicateInProcess).filterReports([AnyCrashReport(CrashFieldDictionary(from: json))]) { reports, error in
+            XCTAssertNil(error)
+            captured = reports
+        }
+        return try XCTUnwrap(captured?.first?.untypedValue as? DDCrashReport)
+    }
+
+    // MARK: - Uncaught C++ exception without a stack
+
+    /// Return addresses as a throw site records them: the terminate machinery of the C++ runtime, then
+    /// the stack of the code that threw (this test's).
+    private func throwSiteAddresses() throws -> [UInt64] {
+        func returnAddress(in symbol: String) throws -> UInt64 {
+            let address = try XCTUnwrap(dlsym(UnsafeMutableRawPointer(bitPattern: -2), symbol), symbol)
+            return UInt64(UInt(bitPattern: address)) + 8 // after a call in the function
+        }
+        let runtime = try [returnAddress(in: "_ZSt9terminatev"), returnAddress(in: "__cxa_throw")]
+        return runtime + Thread.callStackReturnAddresses.map { UInt64($0.uintValue) }
+    }
+
+    func testGivenAThrowSite_itGivesTheStackTheCrashReportGetsFromIt() throws {
+        ksbic_init()
+        let crashDate = Date()
+        let throwSite = try ThrowSiteRecorder.ThrowSite(processID: Int64(getpid()), date: crashDate, addresses: throwSiteAddresses())
+
+        for symbolicateInProcess in [true, false] {
+            let stack = try XCTUnwrap(CrashStack.ofThrowSite(throwSite, crashDate: crashDate, symbolicateInProcess: symbolicateInProcess))
+            let report = try cppExceptionReport(filledWith: throwSite, crashDate: crashDate, symbolicateInProcess: symbolicateInProcess)
+
+            let reportLines = report.stack.components(separatedBy: "\n")
+            let trace = stack.trace(keeping: stack.frames.count)
+            XCTAssertEqual(trace.stack, reportLines.prefix(stack.frames.count).joined(separator: "\n") + (stack.isTruncated ? "\n" + CrashStack.truncationLine : ""))
+            let reportImages = report.binaryImages.map {
+                CrashBeacon.Payload.BinaryImage(
+                    name: $0.libraryName, uuid: $0.uuid, arch: $0.architecture, isSystem: $0.isSystemLibrary,
+                    loadAddress: $0.loadAddress, maxAddress: $0.maxAddress
+                )
+            }
+            for image in trace.images ?? [] {
+                XCTAssertTrue(reportImages.contains(image), "\(image.name) is in the report")
+            }
+        }
+        let symbolicated = try XCTUnwrap(CrashStack.ofThrowSite(throwSite, crashDate: crashDate, symbolicateInProcess: true))
+        XCTAssertTrue(symbolicated.frames[0].line.contains("throwSiteAddresses"), "the runtime's frames are dropped: \(symbolicated.frames[0].line)")
+        XCTAssertFalse(symbolicated.frames.contains { $0.line.contains("libc++abi") })
+    }
+
+    func testGivenALongThrowSite_itKeepsItsTopFrames() throws {
+        ksbic_init()
+        let addresses = try throwSiteAddresses()
+        let long = addresses + Array(repeating: addresses[2], count: Int(DDCrashBeaconMaxStackFrames))
+        let throwSite = ThrowSiteRecorder.ThrowSite(processID: Int64(getpid()), date: Date(), addresses: long)
+
+        let stack = try XCTUnwrap(CrashStack.ofThrowSite(throwSite, crashDate: Date(), symbolicateInProcess: true))
+
+        XCTAssertEqual(stack.frames.count, Int(DDCrashBeaconMaxStackFrames))
+        XCTAssertTrue(stack.isTruncated)
+    }
+
+    func testGivenAThrowSiteTheReportDoesNotTake_itGivesNoStack() throws {
+        ksbic_init()
+        let addresses = try throwSiteAddresses()
+        let date = Date()
+        let throwSite = ThrowSiteRecorder.ThrowSite(processID: Int64(getpid()), date: date, addresses: addresses)
+        let runtimeOnly = ThrowSiteRecorder.ThrowSite(processID: Int64(getpid()), date: date, addresses: Array(addresses.prefix(2)))
+
+        XCTAssertNil(CrashStack.ofThrowSite(throwSite, crashDate: date.addingTimeInterval(61), symbolicateInProcess: true), "another crash's")
+        XCTAssertNil(CrashStack.ofThrowSite(runtimeOnly, crashDate: date, symbolicateInProcess: true), "nothing below the runtime")
+    }
+
+    func testTheRecordedThrowSiteIsReadFromMemoryAsTheFileHasIt() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("throw-site-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: file) }
+        ThrowSiteRecorder.prepare(file: file)
+
+        ThrowSiteRecorder.record()
+
+        let recorded = try XCTUnwrap(ThrowSiteRecorder.recorded())
+        let written = try XCTUnwrap(ThrowSiteRecorder.read(from: file))
+        XCTAssertEqual(recorded.processID, Int64(getpid()))
+        XCTAssertEqual(recorded.addresses, written.addresses)
+        XCTAssertEqual(recorded.date, written.date)
+    }
+
+    /// The report KSCrash writes for an uncaught C++ exception without a stack, through the throw site
+    /// filter and the report filter, as at the next launch.
+    private func cppExceptionReport(
+        filledWith throwSite: ThrowSiteRecorder.ThrowSite,
+        crashDate: Date,
+        symbolicateInProcess: Bool
+    ) throws -> DDCrashReport {
+        var images: [[String: Any]] = []
+        for index in 0..<_dyld_image_count() {
+            guard let header = _dyld_get_image_header(index), let name = _dyld_get_image_name(index) else {
+                continue
+            }
+            var image = KSBinaryImage()
+            guard ksdl_binaryImageForHeader(header, name, &image), let uuid = image.uuid else {
+                continue
+            }
+            images.append([
+                "name": String(cString: name),
+                "image_addr": NSNumber(value: image.address),
+                "image_size": NSNumber(value: image.size),
+                "uuid": UUID(uuid: uuid.withMemoryRebound(to: uuid_t.self, capacity: 1) { $0.pointee }).uuidString,
+                "cpu_type": NSNumber(value: image.cpuType),
+                "cpu_subtype": NSNumber(value: image.cpuSubType),
+            ])
+        }
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let dict: [String: Any] = [
+            "report": ["timestamp": formatter.string(from: crashDate), "id": "incident"],
+            "system": ["cpu_arch": "arm64", "process_id": NSNumber(value: throwSite.processID)],
+            "crash": [
+                "error": ["type": "cpp_exception", "cpp_exception": ["name": "std::runtime_error"], "signal": ["name": "SIGABRT"]],
+                "threads": [["index": 0, "crashed": true, "backtrace": ["contents": [] as [Any]]]],
+            ],
+            "binary_images": images,
+        ]
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONSerialization.data(withJSONObject: dict)) as? [String: Any])
+        let filled = try XCTUnwrap(
+            DatadogCppThrowSiteFilter(throwSiteFile: URL(fileURLWithPath: "/dev/null"))
+                .fill(report: CrashFieldDictionary(from: json), with: throwSite, loadedImages: ThrowSiteRecorder.loadedImages())
+        )
+        var captured: [CrashReport]?
+        DatadogCrashReportFilter(symbolicateInProcess: symbolicateInProcess).filterReports([AnyCrashReport(filled)]) { reports, error in
+            XCTAssertNil(error)
+            captured = reports
+        }
+        return try XCTUnwrap(captured?.first?.untypedValue as? DDCrashReport)
+    }
+
+    func testTheBeaconThreadResolvesAndEncodesAFullStackQuickly() throws {
+        ksbic_init()
+        let addresses = Array(Thread.callStackReturnAddresses.map { $0.uintValue })
+        let full = (0..<Int(DDCrashBeaconMaxStackFrames)).map { addresses[$0 % addresses.count] }
+        let payload = anyPayload
+
+        let iterations = 20
+        var resolveTime: TimeInterval = 0
+        var encodeTime: TimeInterval = 0
+        for _ in 0..<iterations {
+            let resolveStart = Date()
+            let stack = CrashStack.resolve(addresses: full, isTruncated: true, symbolicateInProcess: true)
+            let encodeStart = Date()
+            _ = CrashBeacon.body(payload, stack: stack)
+            resolveTime += encodeStart.timeIntervalSince(resolveStart)
+            encodeTime += Date().timeIntervalSince(encodeStart)
+        }
+        let resolveMs = resolveTime * 1_000 / Double(iterations)
+        let encodeMs = encodeTime * 1_000 / Double(iterations)
+        let perBeaconMs = resolveMs + encodeMs
+        print(String(format: "⏱ crash beacon stack, 32 frames: resolve %.2f ms + encode %.2f ms", resolveMs, encodeMs))
+        XCTAssertLessThan(perBeaconMs, 100)
     }
 
     // MARK: - Session kept on error

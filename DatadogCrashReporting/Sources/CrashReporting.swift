@@ -65,8 +65,9 @@ public final class CrashReporting {
 
         /// Send a crash beacon when the app crashes in the foreground.
         ///
-        /// A crash beacon is a few hundred bytes, without stack, sent while the crash takes the
-        /// process down, so the crash is counted even if the app is never opened again. The full
+        /// A crash beacon is a small request (under 8 KB, with the top of the crashed thread's stack
+        /// unless ``crashBeaconStackEnabled`` is `false`) sent while the crash takes the process
+        /// down, so the crash is counted even if the app is never opened again. The full
         /// report still follows on the next launch. The crash waits for the beacon at most 1 second
         /// (adjustable from the console between 0.5 and 2 seconds): a crash on the main thread shows
         /// as a short freeze before the app closes. The console can turn beacons off per
@@ -76,22 +77,35 @@ public final class CrashReporting {
         /// RUM tracks, and never while a debugger is attached.
         public var crashBeaconEnabled: Bool
 
+        /// Have the crash beacon carry the top of the crashed thread's stack: up to 32 frames, in the
+        /// lines of the full report (with function names when ``symbolicateInProcess`` is on), and the
+        /// images they are in. Frames are dropped from the bottom to keep the beacon under 8 KB.
+        ///
+        /// The stack is recorded on the crashed thread from the one KSCrash walks for the report,
+        /// without allocating or locking, and resolved on the beacon's thread.
+        ///
+        /// Defaults to `true`. Only used when ``crashBeaconEnabled`` is `true`.
+        public var crashBeaconStackEnabled: Bool
+
         /// Creates a Crash Reporting configuration.
         /// - Parameters:
         ///   - symbolicateInProcess: see ``symbolicateInProcess``. Defaults to `true`.
         ///   - handlesMachExceptions: see ``handlesMachExceptions``. Defaults to `false`.
         ///   - takesOverCrashHandlers: see ``takesOverCrashHandlers``. Defaults to `false`.
         ///   - crashBeaconEnabled: see ``crashBeaconEnabled``. Defaults to `false`.
+        ///   - crashBeaconStackEnabled: see ``crashBeaconStackEnabled``. Defaults to `true`.
         public init(
             symbolicateInProcess: Bool = true,
             handlesMachExceptions: Bool = false,
             takesOverCrashHandlers: Bool = false,
-            crashBeaconEnabled: Bool = false
+            crashBeaconEnabled: Bool = false,
+            crashBeaconStackEnabled: Bool = true
         ) {
             self.symbolicateInProcess = symbolicateInProcess
             self.handlesMachExceptions = handlesMachExceptions
             self.takesOverCrashHandlers = takesOverCrashHandlers
             self.crashBeaconEnabled = crashBeaconEnabled
+            self.crashBeaconStackEnabled = crashBeaconStackEnabled
         }
     }
 
@@ -113,7 +127,9 @@ public final class CrashReporting {
                         takesOverCrashHandlers: configuration.takesOverCrashHandlers
                     ),
                     in: core,
-                    crashBeaconEnabled: configuration.crashBeaconEnabled
+                    crashBeaconEnabled: configuration.crashBeaconEnabled,
+                    crashBeaconStackEnabled: configuration.crashBeaconStackEnabled,
+                    symbolicateInProcess: configuration.symbolicateInProcess
                 )
             }
         } catch let error {
@@ -144,6 +160,8 @@ public final class CrashReporting {
         in core: DatadogCoreProtocol,
         processingDelay: TimeInterval = CrashReportingFeature.defaultProcessingDelay,
         crashBeaconEnabled: Bool = false,
+        crashBeaconStackEnabled: Bool = true,
+        symbolicateInProcess: Bool = true,
         beaconDirectory: URL = CrashBeacon.directory
     ) throws {
         guard !(core is NOPDatadogCore) else {
@@ -164,6 +182,8 @@ public final class CrashReporting {
         let beacon = CrashBeacon.install(
             crashId: UUID().uuidString.lowercased(),
             enabled: crashBeaconEnabled,
+            recordsStack: crashBeaconStackEnabled,
+            symbolicateInProcess: symbolicateInProcess,
             directory: beaconDirectory,
             sender: core as? CrashBeaconRequestSender
         )
@@ -278,6 +298,35 @@ public final class objc_CrashReporting: NSObject {
             handlesMachExceptions: handlesMachExceptions,
             takesOverCrashHandlers: takesOverCrashHandlers,
             crashBeaconEnabled: crashBeaconEnabled
+        ))
+    }
+
+    /// Initializes the Datadog Crash Reporter.
+    /// - Parameters:
+    ///   - symbolicateInProcess: resolve stack frames to function names on-device,
+    ///     at crash time, without requiring a dSYM upload.
+    ///   - handlesMachExceptions: also catch crashes through a Mach exception handler,
+    ///     see `CrashReporting.Configuration.handlesMachExceptions`.
+    ///   - takesOverCrashHandlers: keep the crash handlers in place once crash reporting is enabled,
+    ///     see `CrashReporting.Configuration.takesOverCrashHandlers`.
+    ///   - crashBeaconEnabled: send a crash beacon when the app crashes in the foreground,
+    ///     see `CrashReporting.Configuration.crashBeaconEnabled`.
+    ///   - crashBeaconStackEnabled: have the crash beacon carry the top of the crashed thread's stack,
+    ///     see `CrashReporting.Configuration.crashBeaconStackEnabled`.
+    @objc
+    public static func enable(
+        symbolicateInProcess: Bool,
+        handlesMachExceptions: Bool,
+        takesOverCrashHandlers: Bool,
+        crashBeaconEnabled: Bool,
+        crashBeaconStackEnabled: Bool
+    ) {
+        CrashReporting.enable(with: .init(
+            symbolicateInProcess: symbolicateInProcess,
+            handlesMachExceptions: handlesMachExceptions,
+            takesOverCrashHandlers: takesOverCrashHandlers,
+            crashBeaconEnabled: crashBeaconEnabled,
+            crashBeaconStackEnabled: crashBeaconStackEnabled
         ))
     }
 }

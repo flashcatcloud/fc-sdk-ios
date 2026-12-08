@@ -52,7 +52,12 @@ internal enum ThrowSiteRecorder {
     static let recordSize = headerSize + maxFrames * MemoryLayout<UInt64>.size
 
     private static var fileDescriptor: Int32 = -1
-    private static let buffer = UnsafeMutableRawPointer.allocate(byteCount: recordSize, alignment: MemoryLayout<UInt64>.alignment)
+    /// The record `record()` writes, kept for `recorded()`. Zeroed: no record until `record()` runs.
+    private static let buffer: UnsafeMutableRawPointer = {
+        let pointer = UnsafeMutableRawPointer.allocate(byteCount: recordSize, alignment: MemoryLayout<UInt64>.alignment)
+        pointer.initializeMemory(as: UInt8.self, repeating: 0, count: recordSize)
+        return pointer
+    }()
 
     /// Opens the file `record()` writes to. The record of the previous process stays in it until `record()` runs.
     static func prepare(file: URL) {
@@ -176,18 +181,36 @@ internal enum ThrowSiteRecorder {
         guard let data = try? Data(contentsOf: file), data.count >= recordSize else {
             return nil
         }
-        return data.withUnsafeBytes { bytes -> ThrowSite? in
-            let count = Int(bytes.loadUnaligned(fromByteOffset: 4, as: UInt32.self))
-            guard bytes.loadUnaligned(as: UInt32.self) == magic, count <= maxFrames else {
-                return nil
-            }
-            let microseconds = bytes.loadUnaligned(fromByteOffset: 16, as: Int64.self)
-            return ThrowSite(
-                processID: bytes.loadUnaligned(fromByteOffset: 8, as: Int64.self),
-                date: Date(timeIntervalSince1970: TimeInterval(microseconds) / 1_000_000),
-                addresses: (0..<count).map { bytes.loadUnaligned(fromByteOffset: headerSize + $0 * 8, as: UInt64.self) }
-            )
+        return data.withUnsafeBytes { parse($0) }
+    }
+
+    /// The throw site `record()` recorded in the current process, from memory, if any: the record the file gets.
+    ///
+    /// For the crash beacon's thread, once the crash reporter has handled the crash. `record()` runs in the terminate
+    /// handler before handing over to the crash reporter's, on the same thread, so the record is complete before the
+    /// crash reporter calls back and wakes the beacon. It reads plain memory: no lock, no file.
+    static func recorded() -> ThrowSite? {
+        guard fileDescriptor >= 0 else {
+            return nil // `prepare(file:)` never ran: neither did `record()`
         }
+        guard let throwSite = parse(UnsafeRawBufferPointer(start: buffer, count: recordSize)),
+              throwSite.processID == Int64(getpid()) else {
+            return nil
+        }
+        return throwSite
+    }
+
+    private static func parse(_ bytes: UnsafeRawBufferPointer) -> ThrowSite? {
+        let count = Int(bytes.loadUnaligned(fromByteOffset: 4, as: UInt32.self))
+        guard bytes.loadUnaligned(as: UInt32.self) == magic, count <= maxFrames else {
+            return nil
+        }
+        let microseconds = bytes.loadUnaligned(fromByteOffset: 16, as: Int64.self)
+        return ThrowSite(
+            processID: bytes.loadUnaligned(fromByteOffset: 8, as: Int64.self),
+            date: Date(timeIntervalSince1970: TimeInterval(microseconds) / 1_000_000),
+            addresses: (0..<count).map { bytes.loadUnaligned(fromByteOffset: headerSize + $0 * 8, as: UInt64.self) }
+        )
     }
 
     /// The index of the throw site: the first frame below the C++ runtime's frames (terminate, `__cxa_throw`) and any
