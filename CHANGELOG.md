@@ -11,6 +11,9 @@
 
 ### Fixed
 
+- SwiftUI automatic view tracking names a view after the page type it shows: modifiers (`ModifiedContent`), lazy and optional destinations, sheets and generic pages resolve to the page, and nested types keep their outer type (`Outer.Inner`). Before, such a view could be named after its first modifier, its generic argument or a SwiftUI container. Views are renamed on upgrade, so dashboards or monitors that filter on the old names need updating.
+- A SwiftUI page already tracked with `.trackRUMView(name:)` is no longer also tracked automatically.
+- `view.url` of an automatically tracked SwiftUI view is the view name, not the hosting controller's class name, unless the predicate sets a `path`.
 - `DDRUMConfiguration.beforeSampling` (Objective-C) now leaves the incoming rate in place when the block returns an object that is not an `NSNumber`. Objective-C does not check the declared return type, so such a block crashed session creation (for example an `NSArray`) or, for an `NSString`, was read as its numeric value, `@"abc"` as 0, which stopped collection.
 
 ---

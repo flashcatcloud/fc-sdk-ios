@@ -1134,6 +1134,8 @@
 		962900252D8351AB008DFE39 /* TopLevelReflector.swift in Sources */ = {isa = PBXBuildFile; fileRef = 962900232D8351A7008DFE39 /* TopLevelReflector.swift */; };
 		9629FFDE2D81C317008DFE39 /* SwiftUIViewPath.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9629FFDD2D81C315008DFE39 /* SwiftUIViewPath.swift */; };
 		9629FFDF2D81C317008DFE39 /* SwiftUIViewPath.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9629FFDD2D81C315008DFE39 /* SwiftUIViewPath.swift */; };
+		A1C0FFEE2EF0000100000002 /* SwiftUIViewTypeName.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1C0FFEE2EF0000100000001 /* SwiftUIViewTypeName.swift */; };
+		A1C0FFEE2EF0000100000003 /* SwiftUIViewTypeName.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1C0FFEE2EF0000100000001 /* SwiftUIViewTypeName.swift */; };
 		9629FFE12D81C348008DFE39 /* SwiftUIControllerType.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9629FFE02D81C345008DFE39 /* SwiftUIControllerType.swift */; };
 		9629FFE22D81C348008DFE39 /* SwiftUIControllerType.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9629FFE02D81C345008DFE39 /* SwiftUIControllerType.swift */; };
 		962C41A72CA431370050B747 /* SessionReplayPrivacyOverrides.swift in Sources */ = {isa = PBXBuildFile; fileRef = 966253B52C98807400B90B63 /* SessionReplayPrivacyOverrides.swift */; };
@@ -3578,6 +3580,7 @@
 		962223582DFC233000D58EEC /* DDSwiftUIRUMViewsPredicateTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DDSwiftUIRUMViewsPredicateTests.swift; sourceTree = "<group>"; };
 		962900232D8351A7008DFE39 /* TopLevelReflector.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TopLevelReflector.swift; sourceTree = "<group>"; };
 		9629FFDD2D81C315008DFE39 /* SwiftUIViewPath.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SwiftUIViewPath.swift; sourceTree = "<group>"; };
+		A1C0FFEE2EF0000100000001 /* SwiftUIViewTypeName.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SwiftUIViewTypeName.swift; sourceTree = "<group>"; };
 		9629FFE02D81C345008DFE39 /* SwiftUIControllerType.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SwiftUIControllerType.swift; sourceTree = "<group>"; };
 		962D72BA2CF6436600F86EF0 /* GraphicsImage.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = GraphicsImage.swift; sourceTree = "<group>"; };
 		962D72BB2CF6436600F86EF0 /* GraphicsImage+Reflection.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = "GraphicsImage+Reflection.swift"; sourceTree = "<group>"; };
@@ -7389,6 +7392,7 @@
 				D249859F2728042200B4F72D /* SwiftUIViewModifier.swift */,
 				965497042D761FC2006428EE /* SwiftUIViewNameExtractor.swift */,
 				9629FFDD2D81C315008DFE39 /* SwiftUIViewPath.swift */,
+				A1C0FFEE2EF0000100000001 /* SwiftUIViewTypeName.swift */,
 				962900232D8351A7008DFE39 /* TopLevelReflector.swift */,
 			);
 			path = SwiftUI;
@@ -10685,6 +10689,7 @@
 				D23F8E7729DDCD28001CFAE8 /* UIKitRUMViewsPredicate.swift in Sources */,
 				261255882E2167E40015042B /* BaggageHeaderMerger.swift in Sources */,
 				9629FFDE2D81C317008DFE39 /* SwiftUIViewPath.swift in Sources */,
+				A1C0FFEE2EF0000100000002 /* SwiftUIViewTypeName.swift in Sources */,
 				111201C12E93C13000375DA3 /* AppStateManager.swift in Sources */,
 				111201C22E93C13000375DA3 /* AppStateInfo.swift in Sources */,
 				61C713A62A3B78F900FA735A /* RUMMonitorProtocol+Internal.swift in Sources */,
@@ -11191,6 +11196,7 @@
 				D29A9F5E29DD85BB005C54A4 /* UIKitRUMViewsPredicate.swift in Sources */,
 				261255872E2167E40015042B /* BaggageHeaderMerger.swift in Sources */,
 				9629FFDF2D81C317008DFE39 /* SwiftUIViewPath.swift in Sources */,
+				A1C0FFEE2EF0000100000003 /* SwiftUIViewTypeName.swift in Sources */,
 				111201C32E93C13000375DA3 /* AppStateManager.swift in Sources */,
 				111201C42E93C13000375DA3 /* AppStateInfo.swift in Sources */,
 				61C713A52A3B78F900FA735A /* RUMMonitorProtocol+Internal.swift in Sources */,

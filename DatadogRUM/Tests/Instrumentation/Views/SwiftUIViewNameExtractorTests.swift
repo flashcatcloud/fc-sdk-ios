@@ -22,27 +22,87 @@ class SwiftUIViewNameExtractorTests: XCTestCase {
         super.tearDown()
     }
 
-    // MARK: - View Name Extraction Tests
-    func testViewNameExtraction() {
-        let testCases: [(String, String?)] = [
-            // Format: (input, expectedExtractedName)
-            ("LazyView<ViewType>", "ViewType"),
-            ("SheetContent<Text>", "Text"),
-            ("Optional<Text>", "Text"),
-            ("Optional<ViewType>", "ViewType"),
-            ("ParameterizedLazyView<String, ViewType>", "ViewType"),
-            ("ParameterizedLazyView<String, ViewType>(value: \"xxx\", content: (Function))", "ViewType"),
-            ("ViewType.Type", "ViewType"),
-            ("SheetContent<ViewType>", "ViewType"),
-            ("ModifiedView<ModifierType, ModifiedView<ModifierType, ModifiedView<ModifierType, ModifiedView<ModifierType, ViewType>>>>", "ViewType"),
-            ("ModifiedView<ModifierType, ModifiedView<ModifierType, ModifiedView<ModifierType, ModifiedView<ModifierType, ContainerType<ViewType>>>>>", "ViewType"),
-            ("DetailView", "DetailView")
+    // MARK: - Page Resolution Tests
+    func testResolvingPageFromTypeDescription() {
+        let testCases: [(String, SwiftUIViewTypeResolution)] = [
+            // Format: (String(reflecting:) of the reflected value's type, expected resolution)
+            // Window root
+            ("SwiftUI.ModifiedContent<SwiftUI.LazyView<App.ContentView>, SwiftUI.RootModifier>", .page("ContentView")),
+            // `NavigationLink(value:)` destinations
+            ("SwiftUI.ParameterizedLazyView<App.Route, App.DetailView>", .page("DetailView")),
+            (
+                "SwiftUI.ParameterizedLazyView<App.Route, SwiftUI.ModifiedContent<SwiftUI.ModifiedContent<App.DetailView, "
+                + "SwiftUI.TransactionalPreferenceTransformModifier<SwiftUI.NavigationTitleKey>>, SwiftUI._PreferenceTransformModifier<SwiftUI.ToolbarKey>>>",
+                .page("DetailView")
+            ),
+            // `NavigationLink(destination:)` destinations
+            ("Swift.Optional<App.DetailScreen>", .page("DetailScreen")),
+            ("Swift.Optional<App.ListView<App.Item>>", .page("ListView")),
+            ("Swift.Optional<SwiftUI.ModifiedContent<App.DetailView, SwiftUI._EnvironmentKeyWritingModifier<Swift.Optional<App.Model>>>>", .page("DetailView")),
+            (
+                "Swift.Optional<SwiftUI.ModifiedContent<App.DetailView, SwiftUI.AlertModifier<SwiftUI.ModifiedContent<SwiftUI.EmptyView, "
+                + "SwiftUI.ActionsModifier>, SwiftUI.EmptyView>>>",
+                .page("DetailView")
+            ),
+            // Sheets and full screen covers
+            ("SwiftUI.SheetContent<App.SettingsPage>", .page("SettingsPage")),
+            (
+                "SwiftUI.SheetContent<SwiftUI.ModifiedContent<SwiftUI.ModifiedContent<App.SettingsPage, SwiftUI._PaddingLayout>, "
+                + "SwiftUI._PreferenceTransformModifier<SwiftUI.PresentationOptionsPreferenceKey>>>",
+                .page("SettingsPage")
+            ),
+            // Type-erased content
+            ("SwiftUI.AnyViewStorage<SwiftUI.ModifiedContent<App.DetailView, SwiftUI._PaddingLayout>>", .page("DetailView")),
+            // Nested, private and local types
+            ("Swift.Optional<App.Outer.InnerView>", .page("Outer.InnerView")),
+            ("Swift.Optional<App.(unknown context at $10433cfb0).PrivateView>", .page("PrivateView")),
+            ("App.(unknown context at $10433cf60).(unknown context at $10433cf68).LocalView", .page("LocalView")),
+            // Metatypes
+            ("App.DetailView.Type", .page("DetailView")),
+            // Already tracked with `.trackRUMView(name:)`
+            ("Swift.Optional<SwiftUI.ModifiedContent<App.DetailView, DatadogRUM.RUMViewModifier>>", .manuallyTracked),
+            ("SwiftUI.ModifiedContent<SwiftUI.ModifiedContent<App.DetailView, DatadogRUM.RUMViewModifier>, SwiftUI._PaddingLayout>", .manuallyTracked),
+            // No app-defined page
+            ("SwiftUI.AnyView", .unresolved),
+            ("SwiftUI._VariadicView.Tree<SwiftUI._VStackLayout, SwiftUI._VariadicView_Children>", .unresolved),
+            ("Swift.Optional<SwiftUI.Text>", .unresolved),
+            ("SwiftUI.VStack<SwiftUI.TupleView<(SwiftUI.Text, App.DetailView)>>", .unresolved),
+            ("(App.Route) -> App.DetailView", .unresolved),
+            ("", .unresolved),
+            ("SwiftUI.ModifiedContent<App.DetailView", .unresolved),
         ]
 
         for (input, expected) in testCases {
-            let result = extractor.extractViewName(from: input)
-            XCTAssertEqual(result, expected, "Failed to extract from: \(input)")
+            XCTAssertEqual(extractor.resolvePage(fromTypeDescription: input), expected, "Failed to resolve: \(input)")
         }
+    }
+
+    func testResolvingPageFromRuntimeTypes() {
+        guard #available(iOS 16.0, tvOS 16.0, *) else {
+            return
+        }
+
+        func resolve<V>(_ view: V) -> SwiftUIViewTypeResolution {
+            return extractor.resolvePage(fromTypeDescription: String(reflecting: type(of: view)))
+        }
+
+        XCTAssertEqual(resolve(PageView()), .page("PageView"))
+        XCTAssertEqual(resolve(OrderPage()), .page("OrderPage"))
+        XCTAssertEqual(resolve(PageView().padding().navigationTitle("Title").task {}), .page("PageView"))
+        XCTAssertEqual(resolve(PageView().navigationTitle("Title")), .page("PageView"))
+        XCTAssertEqual(resolve(PageView().onAppear {}), .page("PageView"))
+        XCTAssertEqual(resolve(PageView().frame(maxWidth: .infinity)), .page("PageView"))
+        XCTAssertEqual(resolve(PageView().background(Color.gray)), .page("PageView"))
+        XCTAssertEqual(resolve(PageView().toolbar { ToolbarItem { Text("item") } }), .page("PageView"))
+        XCTAssertEqual(resolve(PageView().environmentObject(PageModel())), .page("PageView"))
+        XCTAssertEqual(resolve(Optional(GenericPageView<PageModel>())), .page("GenericPageView"))
+        XCTAssertEqual(resolve(PageNamespace.NestedView()), .page("PageNamespace.NestedView"))
+        XCTAssertEqual(resolve(PrivatePageView()), .page("PrivatePageView"))
+        XCTAssertEqual(resolve(PageView().trackRUMView(name: "Manual")), .manuallyTracked)
+        XCTAssertEqual(resolve(PageView().trackRUMView(name: "Manual").padding()), .manuallyTracked)
+        XCTAssertEqual(resolve(AnyView(PageView())), .unresolved)
+        XCTAssertEqual(resolve(Text("text")), .unresolved)
+        XCTAssertEqual(resolve(VStack { PageView() }), .unresolved)
     }
 
     func testFallbackViewNameExtraction() {
@@ -79,6 +139,10 @@ class SwiftUIViewNameExtractorTests: XCTestCase {
         XCTAssertEqual(
             SwiftUIViewPath.hostingControllerBase.pathComponents,
             [.host, .rootView]
+        )
+        XCTAssertEqual(
+            SwiftUIViewPath.hostingControllerAnyView.pathComponents,
+            [.host, .rootView, .storage]
         )
         // NavigationStack cases
         XCTAssertEqual(
@@ -158,3 +222,29 @@ class SwiftUIViewNameExtractorTests: XCTestCase {
         }
     }
 }
+
+// MARK: - Pages used to read real SwiftUI type names
+
+private struct PageView: View {
+    var body: some View { Text("page") }
+}
+
+private struct OrderPage: View {
+    var body: some View { Text("order") }
+}
+
+private struct GenericPageView<Model>: View {
+    var body: some View { Text("generic") }
+}
+
+private enum PageNamespace {
+    struct NestedView: View {
+        var body: some View { Text("nested") }
+    }
+}
+
+private struct PrivatePageView: View {
+    var body: some View { Text("private") }
+}
+
+private final class PageModel: ObservableObject {}
