@@ -17,6 +17,13 @@ internal import KSCrashFilters
 @_implementationOnly import KSCrashRecording
 @_implementationOnly import KSCrashFilters
 #endif
+#if SPM_BUILD
+    #if swift(>=6.0)
+    internal import DatadogCrashReportingPrivate
+    #else
+    @_implementationOnly import DatadogCrashReportingPrivate
+    #endif
+#endif
 // swiftlint:enable duplicate_imports
 
 /// The implementation of `CrashReportingPlugin`.
@@ -338,6 +345,9 @@ extension KSCrashConfiguration {
         // what a crash loop sends, as the reports it produces are mostly identical.
         config.reportStoreConfiguration.maxReportCount = 5
         config.reportStoreConfiguration.reportCleanupPolicy = .never
+        // FLASHCAT FORK - records the crashed thread's stack for the crash beacon; a no-op unless a beacon
+        // that carries it is armed.
+        dd_crash_beacon_configure_crash_reporter(config)
         return config
     }
 }

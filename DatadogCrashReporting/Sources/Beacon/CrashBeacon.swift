@@ -15,6 +15,13 @@ import DatadogInternal
     @_implementationOnly import DatadogCrashReportingPrivate
     #endif
 #endif
+#if COCOAPODS
+import KSCrash
+#elseif swift(>=6.0)
+internal import KSCrashRecording
+#else
+@_implementationOnly import KSCrashRecording
+#endif
 // swiftlint:enable duplicate_imports
 
 // FLASHCAT FORK - the crash beacon. See `DDCrashBeacon.h` for how the crashed thread hands over to
@@ -35,7 +42,17 @@ internal final class CrashBeacon {
     ///
     /// Returns `nil` when the beacon is off or cannot be installed (a debugger is attached): the
     /// crash is then reported on the next launch only, as before.
-    static func install(crashId: String, enabled: Bool, directory: URL, sender: CrashBeaconRequestSender?) -> CrashBeacon? {
+    /// - Parameters:
+    ///   - recordsStack: whether the beacon carries the top of the crashed thread's stack.
+    ///   - symbolicateInProcess: whether its frames name their function, as in the crash report.
+    static func install(
+        crashId: String,
+        enabled: Bool,
+        recordsStack: Bool,
+        symbolicateInProcess: Bool,
+        directory: URL,
+        sender: CrashBeaconRequestSender?
+    ) -> CrashBeacon? {
         installLock.lock()
         defer { installLock.unlock() }
 
@@ -55,7 +72,8 @@ internal final class CrashBeacon {
             return nil
         }
 
-        let beacon = CrashBeacon(crashId: crashId, sender: sender)
+        dd_crash_beacon_set_records_stack(recordsStack)
+        let beacon = CrashBeacon(crashId: crashId, sender: sender, symbolicateInProcess: symbolicateInProcess)
         beacon.start()
         installed = beacon
         return beacon
@@ -77,10 +95,13 @@ internal final class CrashBeacon {
     /// configured at initialisation. Retained: the core must not go away under a crash.
     private let sender: CrashBeaconRequestSender
 
+    private let symbolicateInProcess: Bool
+
     /// Use `install(...)`: this only builds the beacon, without its signal handler or thread.
-    internal init(crashId: String, sender: CrashBeaconRequestSender) {
+    internal init(crashId: String, sender: CrashBeaconRequestSender, symbolicateInProcess: Bool = true) {
         self.crashId = crashId
         self.sender = sender
+        self.symbolicateInProcess = symbolicateInProcess
     }
 
     private func start() {
@@ -139,8 +160,9 @@ internal final class CrashBeacon {
 
         guard let context = context,
               let source = context.additionalContext(ofType: CrashBeaconSource.self),
-              let body = try? JSONEncoder().encode(
-                payload(signal: signal, context: context, source: source, launchTime: dd_crash_beacon_launch_time_ms())
+              let body = Self.body(
+                payload(signal: signal, context: context, source: source, launchTime: dd_crash_beacon_launch_time_ms()),
+                stack: CrashStack.ofCrashedThread(symbolicateInProcess: symbolicateInProcess)
               ) else {
             dd_crash_beacon_finish(DDCrashBeaconResultFailed, 0)
             return
@@ -211,8 +233,30 @@ internal final class CrashBeacon {
             deviceModel: lastView?.device?.model,
             deviceType: lastView?.device?.type?.rawValue,
             sdkVersion: context.sdkVersion,
-            source: context.source
+            source: context.source,
+            sourceType: context.nativeSourceOverride ?? "ios",
+            arch: context.device.architecture
         )
+    }
+
+    /// The intake takes beacons of 8 KB at most: this leaves room for the HTTP layer to differ.
+    static let maxBodySize = 7_680
+
+    /// The payload, encoded with as much of the stack as fits in `maxBodySize`: frames are dropped from
+    /// the bottom, with the images only they referenced.
+    static func body(_ payload: Payload, stack: CrashStack?) -> Data? {
+        let encoder = JSONEncoder()
+        var payload = payload
+        if let stack = stack {
+            for count in stride(from: stack.frames.count, to: 0, by: -1) {
+                (payload.crashStack, payload.crashBinaryImages) = stack.trace(keeping: count)
+                if let body = try? encoder.encode(payload), body.count <= maxBodySize {
+                    return body
+                }
+            }
+            (payload.crashStack, payload.crashBinaryImages) = (nil, nil)
+        }
+        return try? encoder.encode(payload)
     }
 
     /// The view the late report will link this crash to, by the rule of RUM's `CrashReportReceiver`:
@@ -282,6 +326,32 @@ internal final class CrashBeacon {
         let deviceType: String?
         let sdkVersion: String
         let source: String
+        /// `source_type` of the late report's error (`ios`, or the cross-platform framework's).
+        let sourceType: String
+        let arch: String
+        /// The top of the crashed thread's stack, in the lines of the late report's `error.stack`.
+        var crashStack: String? = nil
+        /// The images `crashStack` names, in the form of the late report's `error.binary_images`.
+        var crashBinaryImages: [BinaryImage]? = nil
+
+        /// An image of `crash_binary_images`.
+        struct BinaryImage: Encodable, Equatable {
+            let name: String
+            let uuid: String
+            let arch: String
+            let isSystem: Bool
+            let loadAddress: String
+            let maxAddress: String
+
+            enum CodingKeys: String, CodingKey {
+                case name
+                case uuid
+                case arch
+                case isSystem = "is_system"
+                case loadAddress = "load_address"
+                case maxAddress = "max_address"
+            }
+        }
 
         enum CodingKeys: String, CodingKey {
             case crashId = "crash_id"
@@ -306,7 +376,190 @@ internal final class CrashBeacon {
             case deviceType = "device_type"
             case sdkVersion = "sdk_version"
             case source
+            case sourceType = "source_type"
+            case arch
+            case crashStack = "crash_stack"
+            case crashBinaryImages = "crash_binary_images"
         }
+    }
+}
+
+// MARK: - Crashed thread stack
+
+/// The top of the crashed thread's stack, as the beacon thread resolves it.
+internal struct CrashStack: Equatable {
+    struct Frame: Equatable {
+        /// The line of the frame, as in the crash report.
+        let line: String
+        /// The image the frame is in, when it is known.
+        let image: CrashBeacon.Payload.BinaryImage?
+    }
+
+    let frames: [Frame]
+    /// Whether the crashed thread's stack went on past `frames`.
+    let isTruncated: Bool
+
+    static let truncationLine = "\t... stack truncated"
+
+    /// The stack the crash report gives the crashed thread, or `nil` when there is none to tell (no fatal
+    /// crash handed to KSCrash yet, or the beacon does not carry stacks): the beacon never waits for one.
+    ///
+    /// That is the stack KSCrash recorded, or, when it recorded none for an uncaught C++ exception, the
+    /// throw site `DatadogCppThrowSiteFilter` puts into the report at the next launch.
+    static func ofCrashedThread(symbolicateInProcess: Bool) -> CrashStack? {
+        var addresses = [UInt](repeating: 0, count: Int(DDCrashBeaconMaxStackFrames))
+        var isTruncated = false
+        var isCppException = false
+        let count = Int(dd_crash_beacon_crash_stack(&addresses, &isTruncated, &isCppException))
+        if count > 0 {
+            return resolve(addresses: Array(addresses.prefix(count)), isTruncated: isTruncated, symbolicateInProcess: symbolicateInProcess)
+        }
+        guard count == 0, isCppException, let throwSite = ThrowSiteRecorder.recorded() else {
+            return nil
+        }
+        return ofThrowSite(throwSite, crashDate: Date(), symbolicateInProcess: symbolicateInProcess)
+    }
+
+    /// The stack `DatadogCppThrowSiteFilter` gives the crash report from a throw site of the current
+    /// process, cut to `DDCrashBeaconMaxStackFrames`, or `nil` when the filter leaves the report without
+    /// one. The filter takes images and symbols from the report and the next process; both are those
+    /// of the current process here.
+    static func ofThrowSite(_ throwSite: ThrowSiteRecorder.ThrowSite, crashDate: Date, symbolicateInProcess: Bool) -> CrashStack? {
+        guard abs(crashDate.timeIntervalSince(throwSite.date)) <= DatadogCppThrowSiteFilter.maxTimeDifference else {
+            return nil
+        }
+        var images: [UInt: CrashBeacon.Payload.BinaryImage?] = [:]
+        let resolved = throwSite.addresses.map { throwSiteFrame(at: $0, images: &images) }
+        let kept = Array(resolved.dropFirst(ThrowSiteRecorder.throwSiteIndex(in: resolved.map { $0.fields })))
+        guard !kept.isEmpty else {
+            return nil
+        }
+        let frames = kept.prefix(Int(DDCrashBeaconMaxStackFrames)).enumerated().map { index, frame -> Frame in
+            let fields = frame.fields
+            let instructionAddress = fields["instruction_addr"] as? Int64 ?? 0
+            guard let objectName = fields["object_name"] as? String, let objectAddress = fields["object_addr"] as? Int64 else {
+                let line = CrashStackFrame.format(index: index, instructionAddress: instructionAddress, image: nil, symbol: nil, telemetry: NOPTelemetry())
+                return Frame(line: line, image: frame.image)
+            }
+            var symbol: CrashStackFrame.Symbol?
+            if symbolicateInProcess, let name = fields["symbol_name"] as? String, let address = fields["symbol_addr"] as? Int64 {
+                symbol = (name: name, address: address)
+            }
+            let line = CrashStackFrame.format(
+                index: index,
+                instructionAddress: instructionAddress,
+                image: (name: objectName as NSString, address: objectAddress),
+                symbol: symbol,
+                telemetry: NOPTelemetry()
+            )
+            return Frame(line: line, image: frame.image)
+        }
+        return CrashStack(frames: frames, isTruncated: kept.count > frames.count)
+    }
+
+    /// A frame with the keys `DatadogCppThrowSiteFilter.frame(at:images:loadedImages:)` gives it, and its
+    /// image: the image of the report that contains the address, and the symbol of the call before it.
+    private static func throwSiteFrame(
+        at address: UInt64,
+        images: inout [UInt: CrashBeacon.Payload.BinaryImage?]
+    ) -> (fields: [String: Any], image: CrashBeacon.Payload.BinaryImage?) {
+        var fields: [String: Any] = ["instruction_addr": Int64(bitPattern: address)]
+        var info = Dl_info()
+        var image = KSBinaryImage()
+        // `ksdl_dladdr` looks in the images KSCrash writes to the report (dyld is not one of them).
+        guard
+            let pointer = UnsafeRawPointer(bitPattern: UInt(address)),
+            ksdl_dladdr(UInt(address), &info),
+            let header = info.dli_fbase,
+            let fileName = info.dli_fname,
+            ksdl_binaryImageForHeader(header, fileName, &image),
+            address >= image.address, address - image.address < image.size
+        else {
+            return (fields, nil)
+        }
+        let path = String(cString: image.name ?? fileName) as NSString
+        fields["object_addr"] = Int64(bitPattern: image.address)
+        fields["object_name"] = path.lastPathComponent
+        let base = UInt(image.address)
+        if images[base] == nil {
+            images[base] = binaryImage(image, path: path)
+        }
+        // The report symbolicates through an image with the same UUID.
+        if image.uuid != nil, dladdr(pointer - 1, &info) != 0, let symbolAddress = info.dli_saddr, let symbolName = info.dli_sname {
+            fields["symbol_addr"] = Int64(bitPattern: UInt64(UInt(bitPattern: symbolAddress)))
+            fields["symbol_name"] = String(cString: symbolName)
+        }
+        return (fields, images[base] ?? nil)
+    }
+
+    /// Resolves return addresses to frames as KSCrash does when it writes the report: the image and symbol
+    /// of the call instruction, from `ksdl_dladdr`.
+    static func resolve(addresses: [UInt], isTruncated: Bool, symbolicateInProcess: Bool) -> CrashStack {
+        var images: [UInt: CrashBeacon.Payload.BinaryImage?] = [:]
+        let frames = addresses.enumerated().map { index, address -> Frame in
+            let instructionAddress = Int64(bitPattern: UInt64(address))
+            var info = Dl_info()
+            guard ksdl_dladdr(kssymbolicator_callInstructionAddress(address), &info), let fileName = info.dli_fname else {
+                let line = CrashStackFrame.format(index: index, instructionAddress: instructionAddress, image: nil, symbol: nil, telemetry: NOPTelemetry())
+                return Frame(line: line, image: nil)
+            }
+            let base = UInt(bitPattern: info.dli_fbase)
+            let path = String(cString: fileName) as NSString
+            let symbolAddress = Int64(bitPattern: UInt64(UInt(bitPattern: info.dli_saddr)))
+            let symbol = symbolicateInProcess ? info.dli_sname.map { (name: String(cString: $0), address: symbolAddress) } : nil
+            let line = CrashStackFrame.format(
+                index: index,
+                instructionAddress: instructionAddress,
+                image: (name: path.lastPathComponent as NSString, address: Int64(bitPattern: UInt64(base))),
+                symbol: symbol,
+                telemetry: NOPTelemetry()
+            )
+            if images[base] == nil {
+                var image = KSBinaryImage()
+                images[base] = info.dli_fbase.flatMap { header in
+                    ksdl_binaryImageForHeader(header, fileName, &image) ? binaryImage(image, path: path) : nil
+                }
+            }
+            return Frame(line: line, image: images[base] ?? nil)
+        }
+        return CrashStack(frames: frames, isTruncated: isTruncated)
+    }
+
+    private static func binaryImage(_ image: KSBinaryImage, path: NSString) -> CrashBeacon.Payload.BinaryImage? {
+        guard let uuid = image.uuid else {
+            return nil
+        }
+        let shared = BinaryImage(
+            libraryName: path.lastPathComponent,
+            uuid: UUID(uuid: uuid.withMemoryRebound(to: uuid_t.self, capacity: 1) { $0.pointee }).uuidString,
+            architecture: String(cString: kscpu_archForCPU(cpu_type_t(image.cpuType), cpu_subtype_t(image.cpuSubType))),
+            path: path,
+            loadAddress: image.address,
+            maxAddress: image.address + image.size
+        )
+        return CrashBeacon.Payload.BinaryImage(
+            name: shared.libraryName,
+            uuid: shared.uuid,
+            arch: shared.architecture,
+            isSystem: shared.isSystemLibrary,
+            loadAddress: shared.loadAddress,
+            maxAddress: shared.maxAddress
+        )
+    }
+
+    /// The first `count` frames as the payload carries them, with the images they name, once each. A
+    /// stack cut short ends with `truncationLine`.
+    func trace(keeping count: Int) -> (stack: String, images: [CrashBeacon.Payload.BinaryImage]?) {
+        let kept = frames.prefix(count)
+        var lines = kept.map { $0.line }
+        if isTruncated || count < frames.count {
+            lines.append(Self.truncationLine)
+        }
+        var images: [CrashBeacon.Payload.BinaryImage] = []
+        for image in kept.compactMap({ $0.image }) where !images.contains(image) {
+            images.append(image)
+        }
+        return (lines.joined(separator: "\n"), images.isEmpty ? nil : images)
     }
 }
 

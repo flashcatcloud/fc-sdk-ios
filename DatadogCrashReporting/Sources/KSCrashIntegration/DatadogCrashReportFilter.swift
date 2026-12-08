@@ -154,7 +154,6 @@ internal final class DatadogCrashReportFilter: NSObject, CrashReportFilter {
         // Transform thread information with stack traces
         // Each thread contains a backtrace showing the call stack at crash time
         let threads: [DDThread] = try crash.value([CrashFieldDictionary].self, forKey: .threads).map { thread in
-            // Format each stack frame: "index objectName instructionAddr objectAddr + offset"
             let backtrace: [String] = try thread.value([CrashFieldDictionary].self, forKey: .backtrace, .contents).enumerated().compactMap { index, frame in
                 let instructionAddr: Int64 = try frame.value(forKey: .instructionAddr)
 
@@ -162,31 +161,23 @@ internal final class DatadogCrashReportFilter: NSObject, CrashReportFilter {
                     let objectAddr: Int64 = try frame.valueIfPresent(forKey: .objectAddr),
                     let objectName: NSString = try frame.valueIfPresent(forKey: .objectName)
                 else {
-                    return String(format: "%-4ld ??? 0x%016llx 0x0 + 0", index, instructionAddr)
+                    return CrashStackFrame.format(index: index, instructionAddress: instructionAddr, image: nil, symbol: nil, telemetry: telemetry)
                 }
 
-                // In-process symbolication: KSCrash already resolved the symbol on-device via
-                // `dladdr`. When enabled and a symbol is present, emit the symbol name and an
-                // offset relative to the symbol — keeping the regex-compatible shape
-                // `index module 0xINSTR <field> + offset`, where <field> is the function name.
+                // In-process symbolication: KSCrash already resolved the symbol on-device via `dladdr`.
+                var symbol: CrashStackFrame.Symbol?
                 if symbolicateInProcess,
                    let symbolName: NSString = try frame.valueIfPresent(forKey: .symbolName),
                    let symbolAddr: Int64 = try frame.valueIfPresent(forKey: .symbolAddr) {
-                    let symbolOffset = instructionAddr >= symbolAddr ? instructionAddr - symbolAddr : 0
-                    let readableSymbol = SymbolDemangler.demangle(symbolName as String)
-                    return String(format: "%-4ld %-35@ 0x%016llx %@ + %lld", index, objectName, instructionAddr, readableSymbol, symbolOffset)
+                    symbol = (name: symbolName as String, address: symbolAddr)
                 }
-
-                let offset: Int64
-                if instructionAddr >= objectAddr {
-                    offset = instructionAddr - objectAddr
-                } else {
-                    offset = 0
-                    telemetry.error("Invalid image load address, symbolication will fail")
-                }
-
-                // Format: frame_index (4 chars left-aligned) + library_name (35 chars left-aligned) + instruction_addr + image_base_addr + offset
-                return String(format: "%-4ld %-35@ 0x%016llx 0x%016llx + %lld", index, objectName, instructionAddr, objectAddr, offset)
+                return CrashStackFrame.format(
+                    index: index,
+                    instructionAddress: instructionAddr,
+                    image: (name: objectName, address: objectAddr),
+                    symbol: symbol,
+                    telemetry: telemetry
+                )
             }
 
             let index: Int64 = try thread.value(forKey: .index)
@@ -234,6 +225,43 @@ internal final class DatadogCrashReportFilter: NSObject, CrashReportFilter {
                 )
             )
         )
+    }
+}
+
+// FLASHCAT FORK - one frame of a crash stack, shared by the crash report and the crash beacon so that
+// both carry the same lines for the same frames.
+internal enum CrashStackFrame {
+    typealias Image = (name: NSString, address: Int64)
+    typealias Symbol = (name: String, address: Int64)
+
+    /// Formats a frame as `index module 0xINSTR <field> + offset`, the shape the intake parses.
+    ///
+    /// - Parameters:
+    ///   - image: the image the frame is in (its file name and load address), `nil` when it is not known.
+    ///   - symbol: the raw symbol and its address, given when symbolicating in process: `<field>` is then
+    ///     the demangled function name and the offset counts from it, else the load address and the offset
+    ///     counts from the image.
+    static func format(index: Int, instructionAddress: Int64, image: Image?, symbol: Symbol?, telemetry: Telemetry) -> String {
+        guard let image = image else {
+            return String(format: "%-4ld ??? 0x%016llx 0x0 + 0", index, instructionAddress)
+        }
+
+        if let symbol = symbol {
+            let symbolOffset = instructionAddress >= symbol.address ? instructionAddress - symbol.address : 0
+            let readableSymbol = SymbolDemangler.demangle(symbol.name)
+            return String(format: "%-4ld %-35@ 0x%016llx %@ + %lld", index, image.name, instructionAddress, readableSymbol, symbolOffset)
+        }
+
+        let offset: Int64
+        if instructionAddress >= image.address {
+            offset = instructionAddress - image.address
+        } else {
+            offset = 0
+            telemetry.error("Invalid image load address, symbolication will fail")
+        }
+
+        // Format: frame_index (4 chars left-aligned) + library_name (35 chars left-aligned) + instruction_addr + image_base_addr + offset
+        return String(format: "%-4ld %-35@ 0x%016llx 0x%016llx + %lld", index, image.name, instructionAddress, image.address, offset)
     }
 }
 
