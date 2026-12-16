@@ -12,6 +12,7 @@
 ### Fixed
 
 - `DDRUMConfiguration.beforeSampling` (Objective-C) now leaves the incoming rate in place when the block returns an object that is not an `NSNumber`. Objective-C does not check the declared return type, so such a block crashed session creation (for example an `NSArray`) or, for an `NSString`, was read as its numeric value, `@"abc"` as 0, which stopped collection.
+- A crash now reports whether the app was in the foreground when it happened (`view.in_foreground` on its error), from the app state saved with the crash. A crash in the background is often linked to the last view the user saw, which did not tell it apart, so it could be counted as a foreground crash.
 
 ---
 
