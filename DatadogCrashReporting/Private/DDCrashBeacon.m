@@ -17,6 +17,17 @@
 #include <sys/sysctl.h>
 #include <unistd.h>
 
+// FLASHCAT FORK - KSCrash's report-writing callback and the stack cursor it hands over.
+#if __has_include(<KSCrash/KSCrashConfiguration.h>)
+#import <KSCrash/KSCrashConfiguration.h>
+#import <KSCrash/KSCrashMonitorContext.h>
+#import <KSCrash/KSStackCursor.h>
+#else
+#import "KSCrashConfiguration.h"
+#import "KSCrashMonitorContext.h"
+#import "KSStackCursor.h"
+#endif
+
 // The fatal signals KSCrash 2.5 handles, minus SIGTERM: a SIGTERM is the system ending the process,
 // not a crash, and KSCrash writes no report for it.
 static const int kSignals[] = { SIGABRT, SIGBUS, SIGFPE, SIGILL, SIGPIPE, SIGSEGV, SIGSYS, SIGTRAP };
@@ -273,4 +284,66 @@ void dd_crash_beacon_finish(DDCrashBeaconResult result, int32_t durationMs)
     recordResult(result, durationMs);
     unsigned char byte = 1;
     write(g_ackPipe[1], &byte, 1);
+}
+
+// MARK: - Crashed thread stack
+
+static atomic_bool g_recordsStack = false;
+static atomic_flag g_stackTaken = ATOMIC_FLAG_INIT;
+static atomic_bool g_stackReady = false;
+static uintptr_t g_stack[DDCrashBeaconMaxStackFrames];
+static int g_stackCount = 0;
+static bool g_stackTruncated = false;
+/// The id of the KSCrash monitor that caught the crash: a string constant of KSCrash.
+static const char *g_stackMonitorId = NULL;
+
+/// Runs on the thread that handles the crash, before KSCrash writes the report: async-signal-safe.
+/// It reads the stack through a copy of KSCrash's cursor only, which reads memory safely; nothing
+/// here allocates, locks or dereferences a pointer of its own.
+static void willWriteReport(KSCrash_ExceptionHandlingPlan *const plan, const struct KSCrash_MonitorContext *context)
+{
+    if (!plan->isFatal || plan->crashedDuringExceptionHandling || context->stackCursor == NULL) {
+        return;
+    }
+    if (!atomic_load(&g_recordsStack) || !atomic_load(&g_armed)) {
+        return;
+    }
+    // Only the first fatal crash: its beacon is the one sent.
+    if (atomic_flag_test_and_set(&g_stackTaken)) {
+        return;
+    }
+
+    // The report writer walks its own copy of the same cursor, so it gets the same frames.
+    KSStackCursor cursor = *(const KSStackCursor *)context->stackCursor;
+    cursor.resetCursor(&cursor);
+    int count = 0;
+    while (count < DDCrashBeaconMaxStackFrames && cursor.advanceCursor(&cursor)) {
+        g_stack[count++] = cursor.stackEntry.address;
+    }
+    g_stackCount = count;
+    // A stack overflow is cut short by the cursor too.
+    g_stackTruncated = context->isStackOverflow || (count == DDCrashBeaconMaxStackFrames && cursor.advanceCursor(&cursor));
+    g_stackMonitorId = context->monitorId;
+    atomic_store(&g_stackReady, true);
+}
+
+void dd_crash_beacon_set_records_stack(bool recordsStack) { atomic_store(&g_recordsStack, recordsStack); }
+
+int dd_crash_beacon_crash_stack(uintptr_t *addresses, bool *isTruncated, bool *isCppException)
+{
+    *isTruncated = false;
+    *isCppException = false;
+    if (!atomic_load(&g_stackReady)) {
+        return -1;
+    }
+    memcpy(addresses, g_stack, sizeof(uintptr_t) * (size_t)g_stackCount);
+    *isTruncated = g_stackTruncated;
+    // The monitor id the report's `cpp_exception` type comes from.
+    *isCppException = g_stackMonitorId != NULL && strcmp(g_stackMonitorId, "CPPException") == 0;
+    return g_stackCount;
+}
+
+void dd_crash_beacon_configure_crash_reporter(NSObject *configuration)
+{
+    ((KSCrashConfiguration *)configuration).willWriteReportCallback = &willWriteReport;
 }
