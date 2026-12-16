@@ -77,9 +77,9 @@ public final class CrashReporting {
         /// RUM tracks, and never while a debugger is attached.
         public var crashBeaconEnabled: Bool
 
-        /// Have the crash beacon carry the top of the crashed thread's stack: up to 32 frames, in the
-        /// lines of the full report (with function names when ``symbolicateInProcess`` is on), and the
-        /// images they are in. Frames are dropped from the bottom to keep the beacon under 8 KB.
+        /// Have the crash beacon carry the top of the crashed thread's stack, in the lines of the full
+        /// report (with function names when ``symbolicateInProcess`` is on), and the images they are in:
+        /// as many frames as fit in the beacon's 8 KB, dropped from the bottom.
         ///
         /// The stack is recorded on the crashed thread from the one KSCrash walks for the report,
         /// without allocating or locking, and resolved on the beacon's thread.

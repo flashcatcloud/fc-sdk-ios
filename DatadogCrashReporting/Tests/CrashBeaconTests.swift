@@ -299,6 +299,22 @@ class CrashBeaconTests: XCTestCase {
         XCTAssertGreaterThan(try JSONEncoder().encode(oneMore).count, CrashBeacon.maxBodySize, "It keeps as many frames as fit")
     }
 
+    func testTheCrashTimeBufferIsNeverTheLimit_theBodySizeIs() throws {
+        // The shortest line a frame gets: one in no known image.
+        let shortest = CrashStackFrame.format(index: 0, instructionAddress: 0x0000_0001_04a1_c2f4, image: nil, symbol: nil, telemetry: NOPTelemetry())
+        let frames = (0..<Int(DDCrashBeaconMaxStackFrames)).map { _ in CrashStack.Frame(line: shortest, image: nil) }
+        let stack = CrashStack(frames: frames, isTruncated: false)
+
+        var whole = anyPayload
+        (whole.crashStack, whole.crashBinaryImages) = stack.trace(keeping: frames.count)
+        XCTAssertGreaterThan(try JSONEncoder().encode(whole).count, CrashBeacon.maxBodySize, "A full buffer never fits: the body size decides")
+
+        let json = try bodyJSON(stack: stack)
+        let lines = try XCTUnwrap(json["crash_stack"] as? String).components(separatedBy: "\n")
+        XCTAssertEqual(lines.last, "\t... stack truncated")
+        XCTAssertGreaterThan(lines.count - 1, 32, "More than the former fixed count of frames fits")
+    }
+
     func testGivenNoFrameFits_itSendsTheBeaconWithoutStack() throws {
         let stack = CrashStack(frames: [.init(line: String(repeating: "x", count: 10_000), image: nil)], isTruncated: false)
 
@@ -508,6 +524,21 @@ class CrashBeaconTests: XCTestCase {
         return try XCTUnwrap(captured?.first?.untypedValue as? DDCrashReport)
     }
 
+    func testItStopsResolvingFramesThatCouldNeverBeSent() throws {
+        ksbic_init()
+        let addresses = Array(Thread.callStackReturnAddresses.map { $0.uintValue })
+        let full = (0..<Int(DDCrashBeaconMaxStackFrames)).map { addresses[$0 % addresses.count] }
+
+        let stack = CrashStack.resolve(addresses: full, isTruncated: false, symbolicateInProcess: true)
+
+        XCTAssertLessThan(stack.frames.count, full.count)
+        XCTAssertTrue(stack.isTruncated)
+        let linesSize = stack.frames.dropLast().reduce(0) { $0 + $1.line.utf8.count + 1 }
+        XCTAssertLessThanOrEqual(linesSize, CrashBeacon.maxBodySize, "It resolves one frame past the budget at most")
+        let json = try bodyJSON(stack: stack)
+        XCTAssertEqual((json["crash_stack"] as? String)?.components(separatedBy: "\n").last, "\t... stack truncated")
+    }
+
     func testTheBeaconThreadResolvesAndEncodesAFullStackQuickly() throws {
         ksbic_init()
         let addresses = Array(Thread.callStackReturnAddresses.map { $0.uintValue })
@@ -528,7 +559,7 @@ class CrashBeaconTests: XCTestCase {
         let resolveMs = resolveTime * 1_000 / Double(iterations)
         let encodeMs = encodeTime * 1_000 / Double(iterations)
         let perBeaconMs = resolveMs + encodeMs
-        print(String(format: "⏱ crash beacon stack, 32 frames: resolve %.2f ms + encode %.2f ms", resolveMs, encodeMs))
+        print(String(format: "⏱ crash beacon stack, %d frames: resolve %.2f ms + encode %.2f ms", full.count, resolveMs, encodeMs))
         XCTAssertLessThan(perBeaconMs, 100)
     }
 

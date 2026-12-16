@@ -45,8 +45,10 @@ enum {
     /// Size of a result record: result (1 byte), duration in ms (int32, little-endian), crash id,
     /// then the `launch_time` the beacon carries (int64 ms, little-endian).
     DDCrashBeaconRecordSize = 1 + 4 + 36 + 8,
-    /// The most frames of the crashed thread the beacon carries.
-    DDCrashBeaconMaxStackFrames = 32,
+    /// The most frames of the crashed thread kept at crash time, in a buffer of fixed size (the crashed thread
+    /// cannot allocate, 2 KB). Not the limit of what the beacon carries, which is its body size: this many frames never
+    /// fit in it, as the shortest line a frame gets (one in no known image) takes more than 32 bytes.
+    DDCrashBeaconMaxStackFrames = 256,
 };
 
 /// Creates the pipes and installs the signal handler and the uncaught exception hook. Must run

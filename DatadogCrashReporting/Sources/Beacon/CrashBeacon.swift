@@ -239,24 +239,42 @@ internal final class CrashBeacon {
         )
     }
 
-    /// The intake takes beacons of 8 KB at most: this leaves room for the HTTP layer to differ.
-    static let maxBodySize = 7_680
+    /// The largest beacon body the intake takes, uncompressed, as the Android SDK's `MAX_BEACON_BYTES`. It is the only
+    /// limit of how much stack the beacon carries.
+    static let maxBodySize = 8 * 1_024
 
     /// The payload, encoded with as much of the stack as fits in `maxBodySize`: frames are dropped from
-    /// the bottom, with the images only they referenced.
+    /// the bottom, with the images only they referenced. The longest stack that fits is searched by halves,
+    /// so a long stack is encoded a handful of times only.
     static func body(_ payload: Payload, stack: CrashStack?) -> Data? {
         let encoder = JSONEncoder()
-        var payload = payload
-        if let stack = stack {
-            for count in stride(from: stack.frames.count, to: 0, by: -1) {
-                (payload.crashStack, payload.crashBinaryImages) = stack.trace(keeping: count)
-                if let body = try? encoder.encode(payload), body.count <= maxBodySize {
-                    return body
-                }
+        func encoded(keeping count: Int) -> Data? {
+            var candidate = payload
+            if let stack = stack, count > 0 {
+                (candidate.crashStack, candidate.crashBinaryImages) = stack.trace(keeping: count)
             }
-            (payload.crashStack, payload.crashBinaryImages) = (nil, nil)
+            guard let body = try? encoder.encode(candidate), body.count <= maxBodySize else {
+                return nil
+            }
+            return body
         }
-        return try? encoder.encode(payload)
+        let total = stack?.frames.count ?? 0
+        if let whole = encoded(keeping: total) {
+            return whole
+        }
+        var best: Data?
+        var low = 1
+        var high = total - 1
+        while low <= high {
+            let middle = (low + high) / 2
+            if let body = encoded(keeping: middle) {
+                best = body
+                low = middle + 1
+            } else {
+                high = middle - 1
+            }
+        }
+        return best ?? encoded(keeping: 0)
     }
 
     /// The view the late report will link this crash to, by the rule of RUM's `CrashReportReceiver`:
@@ -494,35 +512,54 @@ internal struct CrashStack: Equatable {
 
     /// Resolves return addresses to frames as KSCrash does when it writes the report: the image and symbol
     /// of the call instruction, from `ksdl_dladdr`.
+    ///
+    /// Stops once the lines resolved so far take more than `CrashBeacon.maxBodySize` together: the frames after them
+    /// could never be sent, and resolving them would only make the crashed thread wait longer.
     static func resolve(addresses: [UInt], isTruncated: Bool, symbolicateInProcess: Bool) -> CrashStack {
         var images: [UInt: CrashBeacon.Payload.BinaryImage?] = [:]
-        let frames = addresses.enumerated().map { index, address -> Frame in
-            let instructionAddress = Int64(bitPattern: UInt64(address))
-            var info = Dl_info()
-            guard ksdl_dladdr(kssymbolicator_callInstructionAddress(address), &info), let fileName = info.dli_fname else {
-                let line = CrashStackFrame.format(index: index, instructionAddress: instructionAddress, image: nil, symbol: nil, telemetry: NOPTelemetry())
-                return Frame(line: line, image: nil)
+        var frames: [Frame] = []
+        var linesSize = 0
+        for (index, address) in addresses.enumerated() {
+            guard linesSize <= CrashBeacon.maxBodySize else {
+                return CrashStack(frames: frames, isTruncated: true)
             }
-            let base = UInt(bitPattern: info.dli_fbase)
-            let path = String(cString: fileName) as NSString
-            let symbolAddress = Int64(bitPattern: UInt64(UInt(bitPattern: info.dli_saddr)))
-            let symbol = symbolicateInProcess ? info.dli_sname.map { (name: String(cString: $0), address: symbolAddress) } : nil
-            let line = CrashStackFrame.format(
-                index: index,
-                instructionAddress: instructionAddress,
-                image: (name: path.lastPathComponent as NSString, address: Int64(bitPattern: UInt64(base))),
-                symbol: symbol,
-                telemetry: NOPTelemetry()
-            )
-            if images[base] == nil {
-                var image = KSBinaryImage()
-                images[base] = info.dli_fbase.flatMap { header in
-                    ksdl_binaryImageForHeader(header, fileName, &image) ? binaryImage(image, path: path) : nil
-                }
-            }
-            return Frame(line: line, image: images[base] ?? nil)
+            let frame = resolveFrame(index: index, address: address, images: &images, symbolicateInProcess: symbolicateInProcess)
+            linesSize += frame.line.utf8.count + 1
+            frames.append(frame)
         }
         return CrashStack(frames: frames, isTruncated: isTruncated)
+    }
+
+    private static func resolveFrame(
+        index: Int,
+        address: UInt,
+        images: inout [UInt: CrashBeacon.Payload.BinaryImage?],
+        symbolicateInProcess: Bool
+    ) -> Frame {
+        let instructionAddress = Int64(bitPattern: UInt64(address))
+        var info = Dl_info()
+        guard ksdl_dladdr(kssymbolicator_callInstructionAddress(address), &info), let fileName = info.dli_fname else {
+            let line = CrashStackFrame.format(index: index, instructionAddress: instructionAddress, image: nil, symbol: nil, telemetry: NOPTelemetry())
+            return Frame(line: line, image: nil)
+        }
+        let base = UInt(bitPattern: info.dli_fbase)
+        let path = String(cString: fileName) as NSString
+        let symbolAddress = Int64(bitPattern: UInt64(UInt(bitPattern: info.dli_saddr)))
+        let symbol = symbolicateInProcess ? info.dli_sname.map { (name: String(cString: $0), address: symbolAddress) } : nil
+        let line = CrashStackFrame.format(
+            index: index,
+            instructionAddress: instructionAddress,
+            image: (name: path.lastPathComponent as NSString, address: Int64(bitPattern: UInt64(base))),
+            symbol: symbol,
+            telemetry: NOPTelemetry()
+        )
+        if images[base] == nil {
+            var image = KSBinaryImage()
+            images[base] = info.dli_fbase.flatMap { header in
+                ksdl_binaryImageForHeader(header, fileName, &image) ? binaryImage(image, path: path) : nil
+            }
+        }
+        return Frame(line: line, image: images[base] ?? nil)
     }
 
     private static func binaryImage(_ image: KSBinaryImage, path: NSString) -> CrashBeacon.Payload.BinaryImage? {
