@@ -136,11 +136,30 @@ class RUMViewsHandlerTests: XCTestCase {
         XCTAssertEqual(commandSubscriber.receivedCommands.count, 1)
         let command = try XCTUnwrap(commandSubscriber.receivedCommands[0] as? RUMStartViewCommand)
         XCTAssertTrue(command.identity == ViewIdentifier(viewController))
-        XCTAssertEqual(command.path, viewController.canonicalClassName)
+        XCTAssertEqual(command.path, extractedName)
         XCTAssertEqual(command.name, viewName)
         XCTAssertEqual(command.attributes as? [String: String], ["foo": "bar"])
         XCTAssertEqual(command.instrumentationType, .swiftuiAutomatic)
         XCTAssertEqual(command.time, .mockDecember15th2019At10AMUTC())
+    }
+
+    func testGivenSwiftUIPredicateWithPath_whenViewDidAppear_itUsesPredicatePath() throws {
+        let viewController = createMockViewInWindow()
+
+        // Given
+        var rumView = RUMView(name: "CustomizedName")
+        rumView.path = "custom/path"
+        let handler = createHandler(
+            swiftUIPredicate: SwiftUIRUMViewsPredicateMock(result: rumView),
+            swiftUIViewNameExtractor: SwiftUIViewNameExtractorMock(defaultResult: "MySwiftUIView")
+        )
+
+        // When
+        handler.notify_viewDidAppear(viewController: viewController, animated: .mockAny())
+
+        // Then
+        let command = try XCTUnwrap(commandSubscriber.receivedCommands.first as? RUMStartViewCommand)
+        XCTAssertEqual(command.path, "custom/path")
     }
 
     func testGivenSwiftUIPredicateAndNoNameExtractor_whenViewDidAppear_itDoesNotStartView() {
