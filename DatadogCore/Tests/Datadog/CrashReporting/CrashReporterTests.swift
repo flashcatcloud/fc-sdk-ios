@@ -117,7 +117,7 @@ class CrashReporterTests: XCTestCase {
     }
 
     func testWhenPendingCrashReportIsFoundButItHasUnavailableCrashContext_itSendsItWithTheCurrentLaunchContext() {
-        let expectation = self.expectation(description: "`CrashReportSender` sends the crash report")
+        let expectation = self.expectation(description: "`plugin` checks the crash report")
         let plugin = CrashReportingPluginMock()
 
         // Given

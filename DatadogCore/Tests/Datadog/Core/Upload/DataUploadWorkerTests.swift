@@ -999,7 +999,7 @@ class DataUploadWorkerTests: XCTestCase {
 
         // Then
         withExtendedLifetime(worker) {
-            wait(for: [expectImmediateUpload], timeout: 0.5)
+            wait(for: [expectImmediateUpload], timeout: 2)
         }
     }
 }

@@ -108,7 +108,7 @@ internal final class DatadogCore {
     internal let contextProvider: DatadogContextProvider
 
     /// How long `currentContext()` waits for the context queue.
-    var currentContextTimeout: TimeInterval = 0.1
+    internal var currentContextTimeout: TimeInterval = 0.1
 
     /// Flag defining if background tasks are enabled.
     internal let backgroundTasksEnabled: Bool
