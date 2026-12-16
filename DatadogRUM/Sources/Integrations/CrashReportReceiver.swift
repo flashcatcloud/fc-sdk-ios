@@ -126,7 +126,7 @@ internal struct CrashReportReceiver: FeatureMessageReceiver {
         // FLASHCAT FORK - a crash that came before its context was saved, or reported by an SDK that predates the crash
         // id, is identified by its report instead, so that processing it again reports the same error, session and view.
         var context = context
-        context.crashId = context.crashId ?? report.meta.incidentIdentifier
+        context.crashId = context.crashId ?? report.meta.incidentIdentifier.flatMap { $0.isEmpty ? nil : $0 }
 
         // The `crashReport.crashDate` uses system `Date` collected at the moment of crash, so we need to adjust it
         // to the server time before processing. Following use of the current correction is not ideal (it's not the correction
@@ -473,7 +473,11 @@ internal struct CrashReportReceiver: FeatureMessageReceiver {
         var builder = FatalErrorBuilder(
             context: context,
             error: .crash,
-            errorUUID: crashContext.crashId.flatMap { UUID(uuidString: $0) }.map { RUMUUID(rawValue: $0) } ?? uuidGenerator.generateUnique(),
+            errorUUID: crashContext.crashId.map { identity in
+                // An identity that is not a UUID (a report identifier of another shape) is turned into one the same way
+                // every time, so that a report processed again reports the same error.
+                UUID(uuidString: identity).map { RUMUUID(rawValue: $0) } ?? Self.derivedID(identity: identity, kind: .error)
+            } ?? uuidGenerator.generateUnique(),
             errorDate: crashTimings.reportedDate,
             errorType: crash.type,
             errorMessage: crash.message,
@@ -497,6 +501,7 @@ internal struct CrashReportReceiver: FeatureMessageReceiver {
     enum DerivedIDKind: String {
         case session
         case view
+        case error
     }
 
     /// FLASHCAT FORK - an id derived from the crash, so that a crash processed again (its events were not all written)

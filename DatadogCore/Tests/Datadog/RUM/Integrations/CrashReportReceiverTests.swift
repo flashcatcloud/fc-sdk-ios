@@ -822,6 +822,45 @@ class CrashReportReceiverTests: XCTestCase {
         XCTAssertEqual(second.view.view.id, first.view.view.id)
     }
 
+    func testACrashWithoutCrashId_whoseReportIdentifierIsNotAUUID_getsTheSameErrorIdEveryTime() throws {
+        let incident = "not-a-uuid-incident"
+
+        let first = try eventsForCrash(reportedAt: lateReportDate, crashId: nil, incidentIdentifier: incident)
+        let second = try eventsForCrash(reportedAt: lateReportDate, crashId: nil, incidentIdentifier: incident)
+
+        XCTAssertEqual(first.error.error.id, derived(.error, of: incident))
+        XCTAssertEqual(second.error.error.id, first.error.error.id, "a report processed again reports the same error")
+        XCTAssertEqual(first.view.session.id, derived(.session, of: incident))
+    }
+
+    func testACrashWithoutCrashId_withAnEmptyReportIdentifier_isNotIdentifiedByIt() throws {
+        let first = try eventsForCrash(reportedAt: lateReportDate, crashId: nil, incidentIdentifier: "")
+        let second = try eventsForCrash(reportedAt: lateReportDate, crashId: nil, incidentIdentifier: "")
+
+        XCTAssertNotEqual(first.view.session.id, second.view.session.id, "an empty identifier must not put every such crash in one session")
+        XCTAssertNotEqual(first.view.session.id, derived(.session, of: ""))
+    }
+
+    func testACrashBetweenFourAnd23HoursOld_isReportedAsBefore_asAnErrorOfItsSession() throws {
+        let featureScope = FeatureScopeMock()
+        let lastView: RUMViewEvent = .mockRandomWith(viewIsActive: true, crashCount: 0)
+        var context: CrashContext = .mockWith(trackingConsent: .granted, lastRUMViewEvent: lastView, lastIsAppInForeground: true)
+        context.crashId = crashId
+        let now = lateCrashDate.addingTimeInterval(FatalErrorBuilder.Constants.maxEventAge - 60)
+        let receiver: CrashReportReceiver = .mockWith(featureScope: featureScope, dateProvider: RelativeDateProvider(using: now))
+
+        let report: DDCrashReport = .mockWith(date: lateCrashDate)
+        XCTAssertTrue(receiver.receive(message: .payload(Crash(report: report, context: context)), from: NOPDatadogCore()))
+
+        XCTAssertTrue(featureScope.eventsWritten(ofType: RUMViewEvent.self).isEmpty, "The view is stale: only the error is sent")
+        let error = try XCTUnwrap(featureScope.eventsWritten(ofType: RUMErrorEvent.self).first)
+        XCTAssertEqual(error.date, lateCrashDate.timeIntervalSince1970.dd.toInt64Milliseconds, "Dated when it happened")
+        XCTAssertNil(error.crash, "Not reported late")
+        XCTAssertEqual(error.session.id, lastView.session.id, "In the session it happened in")
+        XCTAssertEqual(error.view.id, lastView.view.id)
+        XCTAssertEqual(error.error.id, crashId)
+    }
+
     func testCrashesWithoutCrashId_ofDifferentReports_getDifferentIDs() throws {
         let first = try eventsForCrash(reportedAt: lateReportDate, crashId: nil, incidentIdentifier: "0E9D6A3C-5B1F-4C2D-9A7E-3F8B2C1D4E5A")
         let second = try eventsForCrash(reportedAt: lateReportDate, crashId: nil, incidentIdentifier: "1F0E7B4D-6C2A-4D3E-8B9F-4A9C3D2E5F6B")
