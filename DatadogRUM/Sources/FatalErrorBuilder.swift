@@ -17,6 +17,18 @@ internal struct FatalErrorBuilder {
         /// This condition originates from RUM backend constraints on processing `RUMViewEvents` in stale sessions. If the session does not
         /// receive any updates for a long time, then sending some significantly later may lead to inconsistency.
         static let viewEventAvailabilityThreshold: TimeInterval = 14_400 // 4 hours
+        /// FLASHCAT FORK - the age past which a crash is reported late: the intake refuses errors and views dated more
+        /// than 24 hours back, so such a crash is dated when it is reported instead, with an hour to spare for the
+        /// device clock and the upload.
+        static let maxEventAge: TimeInterval = 82_800 // 23 hours
+    }
+
+    /// FLASHCAT FORK - the identity of a view that stands on its own: the one of a session made up for a crash that had
+    /// none, or the one a late crash is reported in. Such a view is the whole of its session and is closed: it reports
+    /// the crash and nothing else of what the view it is built from counted.
+    struct StandaloneIdentity {
+        let sessionID: RUMUUID
+        let viewID: RUMUUID
     }
 
     /// FLASHCAT FORK - whether the last view of the interrupted session can still be sent along
@@ -65,6 +77,9 @@ internal struct FatalErrorBuilder {
     /// FLASHCAT FORK - what became of the crash beacon, for crashes that sent one.
     var errorBeacon: RUMErrorEvent.Error.Beacon? = nil
 
+    /// FLASHCAT FORK - when a crash reported late happened, on the device clock: `errorDate` is then when it is reported.
+    var crashedAt: Date? = nil
+
     /// Creates RUM error linked to given view.
     func createRUMError(with lastRUMView: RUMViewEvent) -> RUMErrorEvent {
         let msSinceAppStart = timeSinceAppStart.map { max(0, $0.dd.toInt64Milliseconds) }
@@ -99,6 +114,7 @@ internal struct FatalErrorBuilder {
             context: RUMEventAttributes(
                 contextInfo: contextInfo
             ),
+            crash: crashedAt.map { .init(crashedAtMs: $0.timeIntervalSince1970.dd.toInt64Milliseconds) },
             date: errorDate.timeIntervalSince1970.dd.toInt64Milliseconds,
             ddtags: context.ddTags,
             device: lastRUMView.device,
@@ -160,13 +176,16 @@ internal struct FatalErrorBuilder {
     }
 
     /// Updates given RUM view with fatal error information.
-    func updateRUMViewWithError(_ original: RUMViewEvent) -> RUMViewEvent {
+    ///
+    /// - Parameter standalone: FLASHCAT FORK - the identity the view takes when it stands on its own (see
+    ///   `StandaloneIdentity`), `nil` to update the view as it is.
+    func updateRUMViewWithError(_ original: RUMViewEvent, standalone: StandaloneIdentity? = nil) -> RUMViewEvent {
         return RUMViewEvent(
             dd: .init(
                 browserSdkVersion: original.dd.browserSdkVersion,
                 cls: original.dd.cls,
                 configuration: original.dd.configuration,
-                documentVersion: original.dd.documentVersion + 1,
+                documentVersion: standalone == nil ? original.dd.documentVersion + 1 : 1,
                 pageStates: original.dd.pageStates,
                 replayStats: original.dd.replayStats,
                 session: original.dd.session
@@ -186,13 +205,23 @@ internal struct FatalErrorBuilder {
             os: original.os,
             privacy: original.privacy,
             service: original.service,
-            session: original.session,
+            session: standalone.map {
+                .init(
+                    hasReplay: original.session.hasReplay,
+                    id: $0.sessionID.toRUMDataFormat,
+                    isActive: false,
+                    sampledForError: original.session.sampledForError,
+                    sampledForErrorReplay: original.session.sampledForErrorReplay,
+                    sampledForReplay: original.session.sampledForReplay,
+                    type: original.session.type
+                )
+            } ?? original.session,
             source: original.source ?? .ios,
             synthetics: original.synthetics,
             usr: original.usr,
             version: original.version,
             view: .init(
-                action: original.view.action,
+                action: standalone == nil ? original.view.action : .init(count: 0),
                 cpuTicksCount: original.view.cpuTicksCount,
                 cpuTicksPerSecond: original.view.cpuTicksPerSecond,
                 cpuUsageAverage: original.view.cpuUsageAverage,
@@ -216,7 +245,7 @@ internal struct FatalErrorBuilder {
                 domContentLoaded: original.view.domContentLoaded,
                 domInteractive: original.view.domInteractive,
                 error: .init(
-                    count: original.view.error.count + 1 // count the new error
+                    count: standalone == nil ? original.view.error.count + 1 : 1 // count the new error
                 ),
                 firstByte: original.view.firstByte,
                 firstContentfulPaint: original.view.firstContentfulPaint,
@@ -228,7 +257,7 @@ internal struct FatalErrorBuilder {
                 freezeRate: original.view.freezeRate,
                 frozenFrame: original.view.frozenFrame,
                 frustration: original.view.frustration,
-                id: original.view.id,
+                id: standalone?.viewID.toRUMDataFormat ?? original.view.id,
                 inForegroundPeriods: original.view.inForegroundPeriods,
                 interactionToNextPaint: original.view.interactionToNextPaint,
                 interactionToNextPaintTargetSelector: original.view.interactionToNextPaintTargetSelector,
@@ -250,7 +279,7 @@ internal struct FatalErrorBuilder {
                 referrer: original.view.referrer,
                 refreshRateAverage: original.view.refreshRateAverage,
                 refreshRateMin: original.view.refreshRateMin,
-                resource: original.view.resource,
+                resource: standalone == nil ? original.view.resource : .init(count: 0),
                 slowFrames: original.view.slowFrames,
                 slowFramesRate: original.view.slowFramesRate,
                 timeSpent: original.view.timeSpent,

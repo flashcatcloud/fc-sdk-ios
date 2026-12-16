@@ -1296,6 +1296,12 @@ public struct RUMErrorEvent: RUMDataModel {
     /// User provided context
     public var context: RUMEventAttributes?
 
+    // FLASHCAT FORK: `crash` is a FlashCat addition on top of the shared schema, patched in by hand
+    // like `error.beacon`; reapplying `make rum-models-generate` drops it and this patch must be
+    // restored.
+    /// The crash this error reports, when it is reported later than the intake accepts its date
+    public let crash: Crash?
+
     /// Start of the event in ms from epoch
     public let date: Int64
 
@@ -1358,6 +1364,8 @@ public struct RUMErrorEvent: RUMDataModel {
         case connectivity = "connectivity"
         case container = "container"
         case context = "context"
+        // FLASHCAT FORK: see `crash` above.
+        case crash = "crash"
         case date = "date"
         case ddtags = "ddtags"
         case device = "device"
@@ -1390,6 +1398,7 @@ public struct RUMErrorEvent: RUMDataModel {
     ///   - connectivity: Device connectivity properties
     ///   - container: View Container properties (view wrapping the current view)
     ///   - context: User provided context
+    ///   - crash: The crash this error reports, when it is reported later than the intake accepts its date
     ///   - date: Start of the event in ms from epoch
     ///   - ddtags: Tags of the event in key:value format, separated by commas (e.g. 'env:prod,version:1.2.3')
     ///   - device: Device properties
@@ -1417,6 +1426,7 @@ public struct RUMErrorEvent: RUMDataModel {
         connectivity: RUMConnectivity? = nil,
         container: Container? = nil,
         context: RUMEventAttributes? = nil,
+        crash: Crash? = nil,
         date: Int64,
         ddtags: String? = nil,
         device: Device? = nil,
@@ -1444,6 +1454,7 @@ public struct RUMErrorEvent: RUMDataModel {
         self.connectivity = connectivity
         self.container = container
         self.context = context
+        self.crash = crash
         self.date = date
         self.ddtags = ddtags
         self.device = device
@@ -1460,6 +1471,27 @@ public struct RUMErrorEvent: RUMDataModel {
         self.usr = usr
         self.version = version
         self.view = view
+    }
+
+    // FLASHCAT FORK: see `crash` above.
+    /// The crash this error reports, when it is reported later than the intake accepts its date
+    public struct Crash: Codable {
+        /// When the crash happened, in ms from epoch on the device clock: the event's `date` is when it was reported
+        public let crashedAtMs: Int64
+
+        public enum CodingKeys: String, CodingKey {
+            case crashedAtMs = "crashed_at_ms"
+        }
+
+        /// The crash this error reports, when it is reported later than the intake accepts its date
+        ///
+        /// - Parameters:
+        ///   - crashedAtMs: When the crash happened, in ms from epoch on the device clock: the event's `date` is when it was reported
+        public init(
+            crashedAtMs: Int64
+        ) {
+            self.crashedAtMs = crashedAtMs
+        }
     }
 
     /// Internal properties
