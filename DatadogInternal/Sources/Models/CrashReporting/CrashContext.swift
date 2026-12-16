@@ -92,6 +92,11 @@ public struct CrashContext: Codable, Equatable {
     /// What became of the crash beacon, set on the next launch when the report is read.
     public var crashBeaconResult: CrashBeaconResult?
 
+    /// FLASHCAT FORK - `true` when the crashed process's context could not be read and this one was made on a later
+    /// launch: `lastIsAppInForeground` is then that launch's, not the crash's. `nil` in a context the crashed process
+    /// wrote.
+    public var isMadeOnLaterLaunch: Bool?
+
     // MARK: - Initialization
 
     public init(
