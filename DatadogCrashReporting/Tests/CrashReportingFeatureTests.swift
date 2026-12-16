@@ -667,6 +667,7 @@ extension CrashReportingFeatureTests {
                 XCTAssertFalse(json.contains(secret), "\(secret) leaked into the fallback context")
             }
             XCTAssertNil(sent.context.lastLogAttributes)
+            XCTAssertEqual(sent.context.isMadeOnLaterLaunch, true, "Its app state is not the crash's")
         }
     }
 

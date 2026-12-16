@@ -94,6 +94,22 @@ class CrashReportReceiverTests: XCTestCase {
         XCTAssertEqual(error.view.inForeground, false)
     }
 
+    func testGivenACrashWhoseContextWasMadeOnALaterLaunch_itsErrorDoesNotSayWhetherItWasInTheForeground() throws {
+        let now: Date = .mockDecember15th2019At10AMUTC()
+        let receiver: CrashReportReceiver = .mockWith(
+            featureScope: featureScope,
+            dateProvider: RelativeDateProvider(using: now),
+            sessionSampler: .mockKeepAll()
+        )
+        var context: CrashContext = .mockWith(trackingConsent: .granted, lastRUMViewEvent: nil, lastRUMSessionState: nil, lastIsAppInForeground: true)
+        context.isMadeOnLaterLaunch = true
+
+        XCTAssertTrue(receiver.receive(message: .payload(Crash(report: .mockWith(date: now.secondsAgo(60)), context: context)), from: NOPDatadogCore()))
+
+        let error = try XCTUnwrap(featureScope.eventsWritten(ofType: RUMErrorEvent.self).first)
+        XCTAssertNil(error.view.inForeground, "The later launch's app state is not the crash's")
+    }
+
     func testGivenACrashInTheBackgroundWithoutSession_itsErrorIsInTheBackground() throws {
         let now: Date = .mockDecember15th2019At10AMUTC()
         let receiver: CrashReportReceiver = .mockWith(
