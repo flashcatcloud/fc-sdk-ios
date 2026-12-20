@@ -38,7 +38,7 @@ static _Atomic int64_t g_launchTimeMs = 0;
 // `g_launchTimeMs` as it was when the crash fired: the context keeps updating on other threads while
 // the crashed thread waits, so the beacon and every result record take this copy.
 static _Atomic int64_t g_crashLaunchTimeMs = 0;
-static atomic_flag g_fired = ATOMIC_FLAG_INIT;
+static atomic_bool g_fired = false;
 // Set once the first fatal signal is done waiting for its beacon.
 static atomic_bool g_firstCrashSettled = false;
 
@@ -140,7 +140,7 @@ static void waitForFirstCrash(void)
 void dd_crash_beacon_handle_crash(int sigNum)
 {
     // Only the first fatal signal sends the beacon.
-    if (!atomic_flag_test_and_set(&g_fired)) {
+    if (!atomic_exchange(&g_fired, true)) {
         atomic_store(&g_crashLaunchTimeMs, atomic_load(&g_launchTimeMs));
         waitForBeacon(sigNum);
         atomic_store(&g_firstCrashSettled, true);
@@ -176,8 +176,12 @@ static void handleSignal(int sigNum, siginfo_t *info, void *userContext)
 /// then finds the beacon settled.
 static void handleUncaughtException(NSException *exception)
 {
-    strlcpy(g_exceptionName, exception.name.UTF8String ?: "", sizeof(g_exceptionName));
-    strlcpy(g_exceptionReason, exception.reason.UTF8String ?: "", sizeof(g_exceptionReason));
+    // An exception object of another class than `NSException` reaches here only after the terminate
+    // handler sent the beacon (see `isObjCException`): the beacon thread may still read these then.
+    if (!atomic_load(&g_fired)) {
+        strlcpy(g_exceptionName, exception.name.UTF8String ?: "", sizeof(g_exceptionName));
+        strlcpy(g_exceptionReason, exception.reason.UTF8String ?: "", sizeof(g_exceptionReason));
+    }
     dd_crash_beacon_handle_crash(SIGABRT);
     if (g_previousExceptionHandler != NULL) {
         g_previousExceptionHandler(exception);
@@ -185,7 +189,9 @@ static void handleUncaughtException(NSException *exception)
 }
 
 /// Whether the exception terminating the process is an Objective-C one, from its `std::type_info`:
-/// KSCrash's own check (the type name), which leaves those to the uncaught exception handler. On
+/// KSCrash's own check (the type name), which leaves those to the uncaught exception handler. Like
+/// KSCrash, it takes an object of a subclass of `NSException` (whose class name the type name is)
+/// for a C++ exception: its beacon then carries the signal only, as the report does. On
 /// arm64, libc++ sets the top bit of the name pointer of a type that may have several `type_info`s;
 /// `std::type_info::name()` clears it, as here.
 static bool isObjCException(const void *exceptionType)

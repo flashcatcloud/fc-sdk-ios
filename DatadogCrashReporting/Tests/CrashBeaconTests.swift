@@ -18,6 +18,10 @@ import TestUtilities
 #endif
 // swiftlint:enable duplicate_imports
 
+/// How many times the terminate handler the beacon replaced ran, in `CrashBeaconTests`. Global: a C function pointer
+/// cannot capture.
+private var terminateHandOvers = 0
+
 class CrashBeaconTests: XCTestCase {
     private var directory: URL! // swiftlint:disable:this implicitly_unwrapped_optional
     private let crashId = "6f9619ff-8b86-d011-b42d-00c04fc964ff"
@@ -117,8 +121,10 @@ class CrashBeaconTests: XCTestCase {
             NSSetUncaughtExceptionHandler(previousExceptionHandler)
             _ = setTerminate(previousTerminate)
         }
-        // No handler before the beacon's: the one it hands the exception over to must not end the test process.
+        // Handlers before the beacon's that do not end the test process: it hands over to them.
         NSSetUncaughtExceptionHandler(nil)
+        terminateHandOvers = 0
+        _ = setTerminate { terminateHandOvers += 1 }
         guard dd_crash_beacon_install(fifo, crashId) else {
             throw XCTSkip("The beacon is installed once per process, and not under a debugger")
         }
@@ -180,6 +186,11 @@ class CrashBeaconTests: XCTestCase {
         try Data(record).write(to: results.url(forCrashId: crashId))
         XCTAssertEqual(results.result(forCrashId: crashId), CrashBeaconResult(status: .timeout, duration: 1_000, launchTime: 1_762_300_000_123))
         XCTAssertEqual(dd_crash_beacon_launch_time_ms(), 1_762_300_000_123, "A context update while the crash waits must not change it")
+
+        // The terminate handler, with no exception to report (`std::terminate()` called directly), hands over to the
+        // one it replaced, which the SIGABRT that follows would report.
+        try XCTUnwrap(getTerminate())()
+        XCTAssertEqual(terminateHandOvers, 1)
     }
 
     func testItIgnoresAMalformedRecord() throws {

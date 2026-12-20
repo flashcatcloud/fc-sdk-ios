@@ -46,9 +46,9 @@ enum {
 };
 
 /// Creates the pipes and installs the signal handler, the uncaught exception hook and the C++
-/// terminate handler. Must run
-/// before KSCrash installs. Does nothing, and returns false, when a debugger is attached (KSCrash
-/// masks its own signal handler then too) or when called a second time.
+/// terminate handler. Must run before KSCrash installs. Does nothing, and returns false, when a
+/// debugger is attached (KSCrash masks its own signal handler then too) or when called a second
+/// time.
 ///
 /// - Parameters:
 ///   - resultPath: where this process records its result (copied).
