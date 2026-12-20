@@ -12,6 +12,11 @@
 // by the timeout. Building and sending the beacon happens on that ordinary thread, prepared at
 // startup. The handler is installed before KSCrash, so KSCrash records it as the previous handler
 // and re-raises into it once the crash report is on disk and the other threads run again.
+//
+// An uncaught NSException or C++ exception ends in SIGABRT only after every crash reporter of the
+// app has handled the exception. So its beacon goes earlier, from the uncaught exception handler
+// and the C++ terminate handler, also installed before KSCrash's, which call them once the report
+// is written.
 
 #ifndef DDCrashBeacon_h
 #define DDCrashBeacon_h
@@ -40,7 +45,8 @@ enum {
     DDCrashBeaconRecordSize = 1 + 4 + 36 + 8,
 };
 
-/// Creates the pipes and installs the signal handler and the uncaught exception hook. Must run
+/// Creates the pipes and installs the signal handler, the uncaught exception hook and the C++
+/// terminate handler. Must run
 /// before KSCrash installs. Does nothing, and returns false, when a debugger is attached (KSCrash
 /// masks its own signal handler then too) or when called a second time.
 ///

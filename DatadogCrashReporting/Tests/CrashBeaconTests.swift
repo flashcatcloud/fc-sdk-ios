@@ -80,13 +80,14 @@ class CrashBeaconTests: XCTestCase {
         XCTAssertNil(results.result(forCrashId: crashId)?.launchTime, "Skipped before any context: no launch time to match")
     }
 
-    /// Drives the signal handler's entry point through a whole crash: a first fatal signal, and later ones on other threads.
+    /// Drives the beacon through a whole crash: a first one, an uncaught exception that reaches the handler the beacon
+    /// installed, and later fatal signals on other threads.
     ///
     /// The handler keeps the first crash for the life of the process, and can be installed once: this is the only test
     /// that installs it or calls `dd_crash_beacon_handle_crash`, so it does not depend on the order of the others. It
     /// stands for the beacon thread, and records to a FIFO: the first crash then blocks while it records its result,
     /// until this test reads it, which is how it holds a first crash that is not done yet.
-    func testALaterCrashWaitsForTheFirstOneUpToTheLimit() throws {
+    func testAnUncaughtExceptionSendsTheBeaconAndALaterCrashWaitsForItUpToTheLimit() throws {
         let signals = [SIGABRT, SIGBUS, SIGFPE, SIGILL, SIGPIPE, SIGSEGV, SIGSYS, SIGTRAP]
         let previousActions: [sigaction] = signals.map { signal in
             var action = sigaction()
@@ -94,6 +95,11 @@ class CrashBeaconTests: XCTestCase {
             return action
         }
         let previousExceptionHandler = NSGetUncaughtExceptionHandler()
+        typealias Terminate = @convention(c) () -> Void
+        let defaultHandle = UnsafeMutableRawPointer(bitPattern: -2) // RTLD_DEFAULT
+        let setTerminate = unsafeBitCast(try XCTUnwrap(dlsym(defaultHandle, "_ZSt13set_terminatePFvvE")), to: (@convention(c) (Terminate?) -> Terminate?).self)
+        let getTerminate = unsafeBitCast(try XCTUnwrap(dlsym(defaultHandle, "_ZSt13get_terminatev")), to: (@convention(c) () -> Terminate?).self)
+        let previousTerminate = getTerminate()
         let fifo = directory.appendingPathComponent("result").path
         XCTAssertEqual(mkfifo(fifo, 0o600), 0)
         var reader: Int32 = -1
@@ -109,7 +115,10 @@ class CrashBeaconTests: XCTestCase {
                 sigaction(signal, &action, nil)
             }
             NSSetUncaughtExceptionHandler(previousExceptionHandler)
+            _ = setTerminate(previousTerminate)
         }
+        // No handler before the beacon's: the one it hands the exception over to must not end the test process.
+        NSSetUncaughtExceptionHandler(nil)
         guard dd_crash_beacon_install(fifo, crashId) else {
             throw XCTSkip("The beacon is installed once per process, and not under a debugger")
         }
@@ -118,22 +127,31 @@ class CrashBeaconTests: XCTestCase {
         dd_crash_beacon_set_armed(true)
         dd_crash_beacon_set_launch_time_ms(1_762_300_000_123)
 
-        func crash(_ signal: Int32) -> (returned: DispatchSemaphore, duration: () -> TimeInterval) {
+        let exceptionHandler = try XCTUnwrap(NSGetUncaughtExceptionHandler(), "The beacon hooks uncaught exceptions")
+        XCTAssertNotEqual(getTerminate().map { unsafeBitCast($0, to: UInt.self) }, previousTerminate.map { unsafeBitCast($0, to: UInt.self) }, "The beacon hooks uncaught C++ exceptions")
+
+        func crash(_ body: @escaping () -> Void) -> (returned: DispatchSemaphore, duration: () -> TimeInterval) {
             let returned = DispatchSemaphore(value: 0)
             let start = Date()
             var end = start
             Thread.detachNewThread {
-                dd_crash_beacon_handle_crash(signal)
+                body()
                 end = Date()
                 returned.signal()
             }
             return (returned, { end.timeIntervalSince(start) })
         }
+        func crash(_ signal: Int32) -> (returned: DispatchSemaphore, duration: () -> TimeInterval) {
+            crash { dd_crash_beacon_handle_crash(signal) }
+        }
 
-        // The first crash wakes the beacon thread, which never answers: it stops waiting at the timeout (1 s), then
+        // The first crash, an uncaught exception, wakes the beacon thread from the exception handler, without waiting for
+        // the SIGABRT that follows it. The beacon thread never answers: the crash stops waiting at the timeout (1 s), then
         // blocks recording that.
-        let first = crash(SIGTRAP)
-        XCTAssertEqual(dd_crash_beacon_wait_for_wake(), SIGTRAP)
+        let first = crash { exceptionHandler(NSException(name: .init("BeaconTestException"), reason: "beacon test", userInfo: nil)) }
+        XCTAssertEqual(dd_crash_beacon_wait_for_wake(), SIGABRT)
+        XCTAssertEqual(String(cString: dd_crash_beacon_exception_name()), "BeaconTestException")
+        XCTAssertEqual(String(cString: dd_crash_beacon_exception_reason()), "beacon test")
         dd_crash_beacon_set_launch_time_ms(1_762_300_009_999)
 
         // A later crash while the first one is not done: held, but not past the limit (1.1 s).
