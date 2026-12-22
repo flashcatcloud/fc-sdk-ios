@@ -9,6 +9,15 @@
 
 ## [Unreleased]
 
+### Added
+
+- The crash beacon carries the top of the crashed thread's stack (`CrashReporting.Configuration(crashBeaconStackEnabled:)`, default `true`, only used with `crashBeaconEnabled`; Objective-C: `enable(symbolicateInProcess:handlesMachExceptions:takesOverCrashHandlers:crashBeaconEnabled:crashBeaconStackEnabled:)`), so a crash whose late report never arrives still shows where it happened.
+  - `crash_stack` holds as many frames as fit in the beacon's 8 KB, in the lines of the late report's `error.stack` (with function names when `symbolicateInProcess` is on), and `crash_binary_images` the images they are in, in the form of `error.binary_images`. The beacon also carries `source_type` and `arch`, as the late report's error does.
+  - The stack is the one KSCrash walks for the report: on the crashed thread, before the report is written, a callback copies KSCrash's stack cursor and keeps the return addresses in a buffer allocated at startup, without allocating, locking or running Objective-C or Swift. The beacon thread resolves them to images and symbols; a beacon never waits for a stack.
+  - When KSCrash has no stack for an uncaught C++ exception (one thrown on the thread KSCrash was installed on), the beacon carries the throw site the SDK's terminate handler recorded, as the late report does.
+  - The beacon stays under 8 KB: frames are dropped from the bottom with the images only they referenced, and a stack that was cut short ends with a `\t... stack truncated` line.
+  - KSCrash is now pinned to 2.5.1 in `Package.swift` too, as the callback reads KSCrash's crash context.
+
 ### Fixed
 
 - Crash beacon: an uncaught `NSException` or C++ exception now sends its beacon once the crash report is written, from the uncaught exception handler and the C++ terminate handler, instead of on the `SIGABRT` that follows. Until that signal, the other crash reporters of the app handle the exception in turn, and the process could end on the way: such crashes then sent no beacon, and their report carried no `error.beacon`.
