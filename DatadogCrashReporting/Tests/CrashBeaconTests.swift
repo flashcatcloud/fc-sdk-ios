@@ -21,6 +21,8 @@ import TestUtilities
 /// How many times the terminate handler the beacon replaced ran, in `CrashBeaconTests`. Global: a C function pointer
 /// cannot capture.
 private var terminateHandOvers = 0
+/// How many times the uncaught exception handler the beacon replaced ran, in `CrashBeaconTests`.
+private var exceptionHandOvers = 0
 
 class CrashBeaconTests: XCTestCase {
     private var directory: URL! // swiftlint:disable:this implicitly_unwrapped_optional
@@ -85,7 +87,9 @@ class CrashBeaconTests: XCTestCase {
     }
 
     /// Drives the beacon through a whole crash: a first one, an uncaught exception that reaches the handler the beacon
-    /// installed, and later fatal signals on other threads.
+    /// installed, and later fatal signals on other threads. The exception handler hands over to the one it replaced, and
+    /// a later exception, once the beacon has fired, keeps the name and reason of the first one, which the beacon thread
+    /// may still read.
     ///
     /// The handler keeps the first crash for the life of the process, and can be installed once: this is the only test
     /// that installs it or calls `dd_crash_beacon_handle_crash`, so it does not depend on the order of the others. It
@@ -122,7 +126,8 @@ class CrashBeaconTests: XCTestCase {
             _ = setTerminate(previousTerminate)
         }
         // Handlers before the beacon's that do not end the test process: it hands over to them.
-        NSSetUncaughtExceptionHandler(nil)
+        exceptionHandOvers = 0
+        NSSetUncaughtExceptionHandler { _ in exceptionHandOvers += 1 }
         terminateHandOvers = 0
         _ = setTerminate { terminateHandOvers += 1 }
         guard dd_crash_beacon_install(fifo, crashId) else {
@@ -172,6 +177,7 @@ class CrashBeaconTests: XCTestCase {
         XCTAssertEqual(heldUntilDone.returned.wait(timeout: .now()), .timedOut, "It must not go on while the first crash records its result")
         reader = open(fifo, O_RDONLY | O_NONBLOCK)
         XCTAssertEqual(first.returned.wait(timeout: .now() + 3), .success)
+        XCTAssertEqual(exceptionHandOvers, 1, "The exception handler hands over to the one it replaced")
         XCTAssertEqual(heldUntilDone.returned.wait(timeout: .now() + 3), .success)
         XCTAssertLessThan(heldUntilDone.duration(), 0.9, "It must go on once the first crash is done, not at the limit")
 
@@ -187,10 +193,44 @@ class CrashBeaconTests: XCTestCase {
         XCTAssertEqual(results.result(forCrashId: crashId), CrashBeaconResult(status: .timeout, duration: 1_000, launchTime: 1_762_300_000_123))
         XCTAssertEqual(dd_crash_beacon_launch_time_ms(), 1_762_300_000_123, "A context update while the crash waits must not change it")
 
+        // A later exception, once the beacon has fired: handed over at once, and the first one's name and reason are kept.
+        let laterException = crash { exceptionHandler(NSException(name: .init("OtherException"), reason: "other", userInfo: nil)) }
+        XCTAssertEqual(laterException.returned.wait(timeout: .now() + 3), .success)
+        XCTAssertEqual(String(cString: dd_crash_beacon_exception_name()), "BeaconTestException")
+        XCTAssertEqual(String(cString: dd_crash_beacon_exception_reason()), "beacon test")
+        XCTAssertEqual(exceptionHandOvers, 2)
+
         // The terminate handler, with no exception to report (`std::terminate()` called directly), hands over to the
         // one it replaced, which the SIGABRT that follows would report.
         try XCTUnwrap(getTerminate())()
         XCTAssertEqual(terminateHandOvers, 1)
+    }
+
+    /// The terminate handler sends the beacon for C++ exceptions only, telling them from Objective-C ones by the name of
+    /// their type, as KSCrash does.
+    func testItTellsObjectiveCExceptionsFromCppOnesByTheirType() throws {
+        let defaultHandle = UnsafeMutableRawPointer(bitPattern: -2) // RTLD_DEFAULT
+        // The types the runtimes define for `@catch (NSException *)` and for `std::runtime_error`.
+        let objcType = try XCTUnwrap(dlsym(defaultHandle, "OBJC_EHTYPE_$_NSException"))
+        let cppType = try XCTUnwrap(dlsym(defaultHandle, "_ZTISt13runtime_error"))
+        XCTAssertTrue(dd_crash_beacon_is_objc_exception_type(objcType))
+        XCTAssertFalse(dd_crash_beacon_is_objc_exception_type(cppType))
+
+        // A `std::type_info` is a vtable pointer, then a pointer to the name, whose top bit libc++ may set on arm64.
+        func isObjCException(named name: String, flagged: Bool = false) -> Bool {
+            name.withCString { cName in
+                let address = UInt(bitPattern: cName) | (flagged ? 1 << 63 : 0)
+                let typeInfo: (UInt, UInt) = (0, address)
+                return withUnsafePointer(to: typeInfo) { dd_crash_beacon_is_objc_exception_type($0) }
+            }
+        }
+        XCTAssertTrue(isObjCException(named: "NSException"))
+        XCTAssertTrue(isObjCException(named: "NSException", flagged: true))
+        XCTAssertFalse(isObjCException(named: "MyException"), "A subclass of NSException is taken for a C++ exception")
+        XCTAssertFalse(isObjCException(named: "NSExceptionX"))
+        XCTAssertFalse(isObjCException(named: "St13runtime_error", flagged: true))
+        let unnamed: (UInt, UInt) = (0, 0)
+        XCTAssertFalse(withUnsafePointer(to: unnamed) { dd_crash_beacon_is_objc_exception_type($0) })
     }
 
     func testItIgnoresAMalformedRecord() throws {

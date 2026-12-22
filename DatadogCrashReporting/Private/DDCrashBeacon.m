@@ -177,7 +177,8 @@ static void handleSignal(int sigNum, siginfo_t *info, void *userContext)
 static void handleUncaughtException(NSException *exception)
 {
     // An exception object of another class than `NSException` reaches here only after the terminate
-    // handler sent the beacon (see `isObjCException`): the beacon thread may still read these then.
+    // handler sent the beacon (see `dd_crash_beacon_is_objc_exception_type`): the beacon thread may
+    // still read these then.
     if (!atomic_load(&g_fired)) {
         strlcpy(g_exceptionName, exception.name.UTF8String ?: "", sizeof(g_exceptionName));
         strlcpy(g_exceptionReason, exception.reason.UTF8String ?: "", sizeof(g_exceptionReason));
@@ -194,7 +195,7 @@ static void handleUncaughtException(NSException *exception)
 /// for a C++ exception: its beacon then carries the signal only, as the report does. On
 /// arm64, libc++ sets the top bit of the name pointer of a type that may have several `type_info`s;
 /// `std::type_info::name()` clears it, as here.
-static bool isObjCException(const void *exceptionType)
+bool dd_crash_beacon_is_objc_exception_type(const void *exceptionType)
 {
     uintptr_t name = *(const uintptr_t *)((const char *)exceptionType + sizeof(void *)) & ~((uintptr_t)1 << 63);
     return name != 0 && strcmp((const char *)name, "NSException") == 0;
@@ -206,7 +207,7 @@ static bool isObjCException(const void *exceptionType)
 static void handleTerminate(void)
 {
     const void *exceptionType = g_currentExceptionType();
-    if (exceptionType != NULL && !isObjCException(exceptionType)) {
+    if (exceptionType != NULL && !dd_crash_beacon_is_objc_exception_type(exceptionType)) {
         dd_crash_beacon_handle_crash(SIGABRT);
     }
     TerminateHandler next = g_previousTerminate;

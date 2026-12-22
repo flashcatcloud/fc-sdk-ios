@@ -60,6 +60,10 @@ bool dd_crash_beacon_install(const char *resultPath, const char *crashId);
 /// from reaching the handler `dd_crash_beacon_install` installed. Async-signal-safe.
 void dd_crash_beacon_handle_crash(int sigNum);
 
+/// Whether `exceptionType`, a `std::type_info`, is that of an Objective-C exception: the terminate handler leaves those
+/// to the uncaught exception handler. Exposed for tests.
+bool dd_crash_beacon_is_objc_exception_type(const void *exceptionType);
+
 /// Whether a crash now sends a beacon. Off until the app is ready to send one.
 void dd_crash_beacon_set_armed(bool armed);
 /// Beacons are only sent for a crash in the foreground.
