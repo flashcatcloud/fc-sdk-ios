@@ -13,6 +13,11 @@
 // startup. The handler is installed before KSCrash, so KSCrash records it as the previous handler
 // and re-raises into it once the crash report is on disk and the other threads run again.
 //
+// An uncaught NSException or C++ exception ends in SIGABRT only after every crash reporter of the
+// app has handled the exception. So its beacon goes earlier, from the uncaught exception handler
+// and the C++ terminate handler, also installed before KSCrash's, which call them once the report
+// is written.
+//
 // The beacon also carries the top of the crashed thread's stack. KSCrash calls back, on the crashed
 // thread, before it writes the report: the callback copies KSCrash's own stack cursor and keeps the
 // return addresses it walks in a buffer allocated at load time, so the beacon thread finds them
@@ -51,9 +56,10 @@ enum {
     DDCrashBeaconMaxStackFrames = 256,
 };
 
-/// Creates the pipes and installs the signal handler and the uncaught exception hook. Must run
-/// before KSCrash installs. Does nothing, and returns false, when a debugger is attached (KSCrash
-/// masks its own signal handler then too) or when called a second time.
+/// Creates the pipes and installs the signal handler, the uncaught exception hook and the C++
+/// terminate handler. Must run before KSCrash installs. Does nothing, and returns false, when a
+/// debugger is attached (KSCrash masks its own signal handler then too) or when called a second
+/// time.
 ///
 /// - Parameters:
 ///   - resultPath: where this process records its result (copied).
@@ -64,6 +70,10 @@ bool dd_crash_beacon_install(const char *resultPath, const char *crashId);
 /// that beacon to end, at most the beacon timeout plus 100 ms. For a caller that may keep the signal
 /// from reaching the handler `dd_crash_beacon_install` installed. Async-signal-safe.
 void dd_crash_beacon_handle_crash(int sigNum);
+
+/// Whether `exceptionType`, a `std::type_info`, is that of an Objective-C exception: the terminate handler leaves those
+/// to the uncaught exception handler. Exposed for tests.
+bool dd_crash_beacon_is_objc_exception_type(const void *exceptionType);
 
 /// Whether a crash now sends a beacon. Off until the app is ready to send one.
 void dd_crash_beacon_set_armed(bool armed);
