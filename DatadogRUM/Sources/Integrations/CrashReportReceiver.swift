@@ -494,6 +494,10 @@ internal struct CrashReportReceiver: FeatureMessageReceiver {
         builder.errorBeacon = crashContext.crashBeaconResult.map {
             RUMErrorEvent.Error.Beacon(status: $0.status.rawValue, duration: $0.duration, launchTime: $0.launchTime)
         }
+        // FLASHCAT FORK - the app state saved with the crash, whatever view the crash is linked to: a crash in the
+        // background is often linked to the last view the user saw, which does not tell it apart. Not known when the
+        // crash's context was lost and a later launch's stands in for it.
+        builder.isAppInForeground = crashContext.isMadeOnLaterLaunch == true ? nil : crashContext.lastIsAppInForeground
         return builder
     }
 

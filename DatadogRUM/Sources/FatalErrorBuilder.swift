@@ -77,6 +77,9 @@ internal struct FatalErrorBuilder {
     /// FLASHCAT FORK - what became of the crash beacon, for crashes that sent one.
     var errorBeacon: RUMErrorEvent.Error.Beacon? = nil
 
+    /// FLASHCAT FORK - whether the app was in the foreground when the error happened (`view.in_foreground`), `nil` when
+    /// not known. The intake counts a crash in the crash rates only when it happened in the foreground.
+    var isAppInForeground: Bool? = nil
     /// FLASHCAT FORK - when a crash reported late happened, on the device clock: `errorDate` is then when it is reported.
     var crashedAt: Date? = nil
 
@@ -165,7 +168,7 @@ internal struct FatalErrorBuilder {
             version: lastRUMView.version,
             view: .init(
                 id: lastRUMView.view.id,
-                inForeground: nil,
+                inForeground: isAppInForeground,
                 name: lastRUMView.view.name,
                 referrer: lastRUMView.view.referrer,
                 url: lastRUMView.view.url

@@ -59,6 +59,73 @@ class CrashReportReceiverTests: XCTestCase {
         XCTAssertNil(error.error.beacon)
     }
 
+    // MARK: - FLASHCAT FORK - app state of the crash
+
+    /// The error of a crash linked to a view, sent with or without that view, for an app in the given state.
+    private func crashError(linkedToAViewSentAfter delay: TimeInterval, inForeground: Bool) throws -> RUMErrorEvent {
+        let now: Date = .mockDecember15th2019At10AMUTC()
+        let receiver: CrashReportReceiver = .mockWith(featureScope: featureScope, dateProvider: RelativeDateProvider(using: now))
+        let context: CrashContext = .mockWith(
+            trackingConsent: .granted,
+            lastRUMViewEvent: .mockRandomWith(viewIsActive: true, crashCount: 0),
+            lastIsAppInForeground: inForeground
+        )
+
+        XCTAssertTrue(receiver.receive(message: .payload(Crash(report: .mockWith(date: now.addingTimeInterval(-delay)), context: context)), from: NOPDatadogCore()))
+        return try XCTUnwrap(featureScope.eventsWritten(ofType: RUMErrorEvent.self).first)
+    }
+
+    func testGivenACrashInTheForeground_itsErrorIsInTheForeground() throws {
+        let error = try crashError(linkedToAViewSentAfter: 60, inForeground: true)
+        XCTAssertEqual(error.view.inForeground, true)
+    }
+
+    func testGivenACrashInTheBackgroundOnTheLastViewTheUserSaw_itsErrorIsInTheBackground() throws {
+        let error = try crashError(linkedToAViewSentAfter: 60, inForeground: false)
+        XCTAssertNotEqual(error.view.name, RUMOffViewEventsHandlingRule.Constants.backgroundViewName, "Linked to the last view, not a Background view")
+        XCTAssertEqual(error.view.inForeground, false, "The view does not tell a background crash apart: the error must")
+        let view = try XCTUnwrap(featureScope.eventsWritten(ofType: RUMViewEvent.self).first)
+        XCTAssertEqual(view.view.id, error.view.id)
+    }
+
+    func testGivenACrashSentWithoutItsView_itsErrorKeepsTheAppState() throws {
+        let error = try crashError(linkedToAViewSentAfter: 5 * 60 * 60, inForeground: false)
+        XCTAssertTrue(featureScope.eventsWritten(ofType: RUMViewEvent.self).isEmpty, "The last view is stale: only the error is sent")
+        XCTAssertEqual(error.view.inForeground, false)
+    }
+
+    func testGivenACrashWhoseContextWasMadeOnALaterLaunch_itsErrorDoesNotSayWhetherItWasInTheForeground() throws {
+        let now: Date = .mockDecember15th2019At10AMUTC()
+        let receiver: CrashReportReceiver = .mockWith(
+            featureScope: featureScope,
+            dateProvider: RelativeDateProvider(using: now),
+            sessionSampler: .mockKeepAll()
+        )
+        var context: CrashContext = .mockWith(trackingConsent: .granted, lastRUMViewEvent: nil, lastRUMSessionState: nil, lastIsAppInForeground: true)
+        context.isMadeOnLaterLaunch = true
+
+        XCTAssertTrue(receiver.receive(message: .payload(Crash(report: .mockWith(date: now.secondsAgo(60)), context: context)), from: NOPDatadogCore()))
+
+        let error = try XCTUnwrap(featureScope.eventsWritten(ofType: RUMErrorEvent.self).first)
+        XCTAssertNil(error.view.inForeground, "The later launch's app state is not the crash's")
+    }
+
+    func testGivenACrashInTheBackgroundWithoutSession_itsErrorIsInTheBackground() throws {
+        let now: Date = .mockDecember15th2019At10AMUTC()
+        let receiver: CrashReportReceiver = .mockWith(
+            featureScope: featureScope,
+            dateProvider: RelativeDateProvider(using: now),
+            sessionSampler: .mockKeepAll()
+        )
+        let context: CrashContext = .mockWith(trackingConsent: .granted, lastRUMViewEvent: nil, lastRUMSessionState: nil, lastIsAppInForeground: false)
+
+        XCTAssertTrue(receiver.receive(message: .payload(Crash(report: .mockWith(date: now.secondsAgo(60)), context: context)), from: NOPDatadogCore()))
+
+        let error = try XCTUnwrap(featureScope.eventsWritten(ofType: RUMErrorEvent.self).first)
+        XCTAssertEqual(error.view.name, RUMOffViewEventsHandlingRule.Constants.backgroundViewName)
+        XCTAssertEqual(error.view.inForeground, false)
+    }
+
     func testReceiveCrashAndViewEvent() throws {
         // Given
         let receiver: CrashReportReceiver = .mockWith(featureScope: featureScope)
