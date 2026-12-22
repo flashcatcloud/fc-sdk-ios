@@ -61,12 +61,13 @@ internal struct SwiftUIReflectionBasedViewNameExtractor: SwiftUIViewNameExtracto
     ) -> String? {
         switch controllerType {
         case .hostingController:
-            if let output = SwiftUIViewPath.hostingControllerRootView.traverse(with: reflector) {
-                return extractViewName(from: typeDescription(of: output))
-            }
-
-            if let output = SwiftUIViewPath.hostingControllerModifiedContent.traverse(with: reflector) {
-                return extractViewName(from: typeDescription(of: output))
+            switch resolvePage(at: [.hostingControllerRootView, .hostingControllerModifiedContent, .hostingControllerBase, .hostingControllerAnyView], with: reflector) {
+            case .page(let name):
+                return name
+            case .manuallyTracked:
+                return nil
+            case .unresolved:
+                break
             }
 
             // TODO: RUM-9892 - Implement more robust fallback identifiers
@@ -75,22 +76,24 @@ internal struct SwiftUIReflectionBasedViewNameExtractor: SwiftUIViewNameExtracto
             }
 
         case .navigationStackHostingController:
-            if let output = SwiftUIViewPath.navigationStackContent.traverse(with: reflector) {
-                return extractViewName(from: typeDescription(of: output))
+            switch resolvePage(at: [.navigationStackContent, .navigationStackBase], with: reflector) {
+            case .page(let name):
+                return name
+            case .manuallyTracked:
+                return nil
+            case .unresolved:
+                break
             }
 
+            // The root of a `NavigationStack` is hosted without its type: only SwiftUI's own containers are reachable.
             // TODO: RUM-9892 - Implement more robust fallback identifiers
             if SwiftUIViewPath.navigationStackAnyView.traverse(with: reflector) != nil {
                 return extractFallbackViewName(from: typeDescription(of: viewController))
             }
 
-            if let output = SwiftUIViewPath.navigationStackBase.traverse(with: reflector) {
-                return extractViewName(from: typeDescription(of: output))
-            }
-
         case .modal:
-            if let output = SwiftUIViewPath.sheetContent.traverse(with: reflector) {
-                return extractViewName(from: typeDescription(of: output))
+            if case .page(let name) = resolvePage(at: [.sheetContent], with: reflector) {
+                return name
             }
 
         case .unknown:
@@ -100,10 +103,29 @@ internal struct SwiftUIReflectionBasedViewNameExtractor: SwiftUIViewNameExtracto
         return nil
     }
 
+    /// Returns the first page found along `paths`. A path whose value holds no app-defined type
+    /// (only SwiftUI containers or type-erased views) is skipped.
+    private func resolvePage(at paths: [SwiftUIViewPath], with reflector: TopLevelReflector) -> SwiftUIViewTypeResolution {
+        for path in paths {
+            guard let output = path.traverse(with: reflector) else {
+                continue
+            }
+            let resolution = resolvePage(fromTypeDescription: String(reflecting: type(of: output)))
+            if resolution != .unresolved {
+                return resolution
+            }
+        }
+        return .unresolved
+    }
+
     // MARK: - Helpers
-    private static let genericTypePattern: NSRegularExpression? = {
-        try? NSRegularExpression(pattern: #"<(?:[^,>]*,\s+)?([^<>,]+?)>"#)
-    }()
+
+    /// Resolves the page from a fully qualified type description (`String(reflecting:)`).
+    /// Modifiers (`ModifiedContent`) and SwiftUI wrappers (`LazyView`, `SheetContent`, `Optional`,
+    /// `ParameterizedLazyView`, `AnyViewStorage`) are unwrapped to their content; generic pages keep their own name.
+    internal func resolvePage(fromTypeDescription description: String) -> SwiftUIViewTypeResolution {
+        return SwiftUIViewTypeName(parsing: description)?.resolvePage() ?? .unresolved
+    }
 
     private static let hostingControllerPattern: NSRegularExpression? = {
         try? NSRegularExpression(pattern: "UIHostingController<([A-Za-z0-9_]+)>")
@@ -112,32 +134,6 @@ internal struct SwiftUIReflectionBasedViewNameExtractor: SwiftUIViewNameExtracto
     private static let navigationStackPattern: NSRegularExpression? = {
         try? NSRegularExpression(pattern: "NavigationStackHostingController<([A-Za-z0-9_]+)>")
     }()
-
-    /// Extracts a view name from a type description
-    internal func extractViewName(from input: String) -> String? {
-        // Extract the view name from generic types like ParameterizedLazyView<String, DetailView>
-        if let match = Self.genericTypePattern?.firstMatch(
-            in: input,
-            options: [],
-            range: NSRange(input.startIndex..<input.endIndex, in: input)
-        ),
-           let range = Range(match.range(at: 1), in: input) {
-            return String(input[range])
-        }
-
-        // Extract the view name from metatypes like DetailView.Type
-        else if input.hasSuffix(".Type") {
-            return String(input.dropLast(5))
-        }
-
-        // If the input is already a simple view name (no brackets, parentheses, etc.)
-        // and looks like a valid SwiftUI view name pattern
-        else if input.range(of: "^[A-Z][A-Za-z0-9_]*View$", options: .regularExpression) != nil {
-            return input
-        }
-
-        return nil
-    }
 
     private static let HostingControllerFallbackViewName = "AutoTracked_HostingController_Fallback"
     private static let NavigationStackControllerFallbackViewName = "AutoTracked_NavigationStackController_Fallback"

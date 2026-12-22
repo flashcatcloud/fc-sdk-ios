@@ -31,6 +31,7 @@ internal enum SwiftUIViewPath {
     case hostingControllerRootView
     case hostingControllerModifiedContent
     case hostingControllerBase
+    case hostingControllerAnyView
     case navigationStackContent
     case navigationStackAnyView
     case navigationStackBase
@@ -46,6 +47,8 @@ internal enum SwiftUIViewPath {
             return SwiftUIViewNode.hostingBase + [.content, .storage, .view]
         case .hostingControllerBase:
             return SwiftUIViewNode.hostingBase
+        case .hostingControllerAnyView:
+            return SwiftUIViewNode.hostingBase + [.storage]
         // NavigationStack cases
         case .navigationStackContent:
             return SwiftUIViewNode.navigationBase + [.content, .list, .item, .type]
