@@ -39,6 +39,10 @@ class SwiftUIViewNameExtractorTests: XCTestCase {
             ("Swift.Optional<App.DetailScreen>", .page("DetailScreen")),
             ("Swift.Optional<App.ListView<App.Item>>", .page("ListView")),
             ("Swift.Optional<SwiftUI.ModifiedContent<App.DetailView, SwiftUI._EnvironmentKeyWritingModifier<Swift.Optional<App.Model>>>>", .page("DetailView")),
+            // Function types in generic arguments (e.g. a closure injected with `.environment`)
+            ("SwiftUI.ModifiedContent<App.DetailView, SwiftUI._EnvironmentKeyWritingModifier<Swift.Optional<() -> ()>>>", .page("DetailView")),
+            ("SwiftUI.ModifiedContent<App.DetailView, App.Mod<@Sendable () -> ()>>", .page("DetailView")),
+            ("SwiftUI.ModifiedContent<App.DetailView, App.Mod<@MainActor @Sendable (App.Route) throws -> Swift.Optional<App.Item>, App.Item>>", .page("DetailView")),
             (
                 "Swift.Optional<SwiftUI.ModifiedContent<App.DetailView, SwiftUI.AlertModifier<SwiftUI.ModifiedContent<SwiftUI.EmptyView, "
                 + "SwiftUI.ActionsModifier>, SwiftUI.EmptyView>>>",
@@ -95,6 +99,7 @@ class SwiftUIViewNameExtractorTests: XCTestCase {
         XCTAssertEqual(resolve(PageView().background(Color.gray)), .page("PageView"))
         XCTAssertEqual(resolve(PageView().toolbar { ToolbarItem { Text("item") } }), .page("PageView"))
         XCTAssertEqual(resolve(PageView().environmentObject(PageModel())), .page("PageView"))
+        XCTAssertEqual(resolve(PageView().environment(\.pageAction, {})), .page("PageView"))
         XCTAssertEqual(resolve(Optional(GenericPageView<PageModel>())), .page("GenericPageView"))
         XCTAssertEqual(resolve(PageNamespace.NestedView()), .page("PageNamespace.NestedView"))
         XCTAssertEqual(resolve(PrivatePageView()), .page("PrivatePageView"))
@@ -248,3 +253,14 @@ private struct PrivatePageView: View {
 }
 
 private final class PageModel: ObservableObject {}
+
+private struct PageActionKey: EnvironmentKey {
+    static let defaultValue: (() -> Void)? = nil
+}
+
+private extension EnvironmentValues {
+    var pageAction: (() -> Void)? {
+        get { self[PageActionKey.self] }
+        set { self[PageActionKey.self] = newValue }
+    }
+}

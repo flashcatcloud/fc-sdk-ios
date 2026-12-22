@@ -103,7 +103,8 @@ private struct Parser {
         guard let first = current else {
             return nil
         }
-        if first == "(" {
+        // Tuples and function types, which may start with attributes (`@Sendable () -> ()`).
+        if first == "(" || first == "@" {
             return parseOpaque()
         }
 
@@ -142,12 +143,14 @@ private struct Parser {
         return SwiftUIViewTypeName(components: components(of: name), arguments: arguments, isOpaque: false)
     }
 
-    /// Reads a tuple or function type up to the next top-level `,` or `>`.
+    /// Reads a tuple or function type up to the next top-level `,` or `>`. The `>` of a function arrow (`->`) is part of it.
     private mutating func parseOpaque() -> SwiftUIViewTypeName {
         let start = index
         var depth = 0
         while let character = current {
-            if character == "(" || character == "<" {
+            if character == ">" && index > start && characters[index - 1] == "-" {
+                // The arrow of a function type, not the end of a generic argument list.
+            } else if character == "(" || character == "<" {
                 depth += 1
             } else if character == ")" || character == ">" {
                 if depth == 0 {
