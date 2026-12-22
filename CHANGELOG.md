@@ -13,6 +13,7 @@
 
 - Crash beacon: an uncaught `NSException` or C++ exception now sends its beacon once the crash report is written, from the uncaught exception handler and the C++ terminate handler, instead of on the `SIGABRT` that follows. Until that signal, the other crash reporters of the app handle the exception in turn, and the process could end on the way: such crashes then sent no beacon, and their report carried no `error.beacon`.
 - `DDRUMConfiguration.beforeSampling` (Objective-C) now leaves the incoming rate in place when the block returns an object that is not an `NSNumber`. Objective-C does not check the declared return type, so such a block crashed session creation (for example an `NSArray`) or, for an `NSString`, was read as its numeric value, `@"abc"` as 0, which stopped collection.
+- A crash now reports whether the app was in the foreground when it happened (`view.in_foreground` on its error), from the app state saved with the crash. A crash in the background is often linked to the last view the user saw, which did not tell it apart, so it could be counted as a foreground crash. When the crash's saved context could not be read, the error leaves it out rather than report the state of the launch that sent it.
 
 ---
 
