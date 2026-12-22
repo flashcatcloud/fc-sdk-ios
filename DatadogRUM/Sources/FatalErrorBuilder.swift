@@ -282,7 +282,7 @@ internal struct FatalErrorBuilder {
                 resource: standalone == nil ? original.view.resource : .init(count: 0),
                 slowFrames: original.view.slowFrames,
                 slowFramesRate: original.view.slowFramesRate,
-                timeSpent: original.view.timeSpent,
+                timeSpent: standalone == nil ? original.view.timeSpent : 0, // a view standing on its own was not spent in
                 url: original.view.url
             )
         )

@@ -686,6 +686,7 @@ class CrashReportReceiverTests: XCTestCase {
         XCTAssertEqual(view.view.resource.count, 0, file: file, line: line)
         XCTAssertEqual(view.view.crash?.count, 1, file: file, line: line)
         XCTAssertEqual(view.view.error.count, 1, file: file, line: line)
+        XCTAssertEqual(view.view.timeSpent, 0, "its time was spent in the session the crash happened in", file: file, line: line)
     }
 
     func testDerivedIDsAreStable_andDifferPerKindAndCrash() {
@@ -903,6 +904,7 @@ class CrashReportReceiverTests: XCTestCase {
         XCTAssertEqual(view.dd.documentVersion, lastView.dd.documentVersion + 1)
         XCTAssertEqual(view.view.action.count, lastView.view.action.count)
         XCTAssertEqual(view.view.error.count, lastView.view.error.count + 1)
+        XCTAssertEqual(view.view.timeSpent, lastView.view.timeSpent)
     }
 
     // MARK: - Crashes With No Active View
