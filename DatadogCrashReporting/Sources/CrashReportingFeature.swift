@@ -238,6 +238,8 @@ internal final class CrashReportingFeature: DatadogFeature {
         context.crashId = beaconDirectory.flatMap { directory in
             crashReport.date.flatMap { CrashBeaconResults(directory: directory).crashId(recordedAround: $0) }
         }
+        // FLASHCAT FORK - its app state is this launch's: it may pick the view, but is not reported as the crash's.
+        context.isMadeOnLaterLaunch = true
         return context
     }
 

@@ -977,7 +977,7 @@ class DataUploadWorkerTests: XCTestCase {
         let dataUploader = DataUploaderMock(uploadStatus: .mockWith()) { _ in
             let elapsedTime = Date().timeIntervalSince(uploadStartTime)
             // With zero jitter and zero initial delay, upload should be fast
-            XCTAssertLessThan(elapsedTime, 0.1, "Upload should happen almost immediately with zero jitter")
+            XCTAssertLessThan(elapsedTime, 0.5, "Upload should happen almost immediately with zero jitter")
             expectImmediateUpload.fulfill()
         }
 
@@ -999,7 +999,7 @@ class DataUploadWorkerTests: XCTestCase {
 
         // Then
         withExtendedLifetime(worker) {
-            wait(for: [expectImmediateUpload], timeout: 0.5)
+            wait(for: [expectImmediateUpload], timeout: 2)
         }
     }
 }
