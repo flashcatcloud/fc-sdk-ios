@@ -119,7 +119,9 @@ class SendingCrashReportTests: XCTestCase {
     private func crashSentByTheNextProcess(with crashContext: CrashContext) throws -> RUMErrorEvent? {
         core = DatadogCoreProxy(context: .mockWith(trackingConsent: .granted))
         RUM.enable(with: .init(applicationID: "rum-app-id"), in: core)
-        try CrashReporting.enableOrThrow(with: CrashReporterMock(pendingCrashReport: .mockRandomWith(context: crashContext)), in: core, processingDelay: 0)
+        // The crash is recent: one reported after 23 hours is sent in a session of its own.
+        let crashReport: DDCrashReport = .mockWith(date: Date(), context: crashContext.data)
+        try CrashReporting.enableOrThrow(with: CrashReporterMock(pendingCrashReport: crashReport), in: core, processingDelay: 0)
 
         return core.waitAndReturnEvents(ofFeature: RUMFeature.name, ofType: RUMErrorEvent.self)
             .first { $0.error.isCrash == true }
