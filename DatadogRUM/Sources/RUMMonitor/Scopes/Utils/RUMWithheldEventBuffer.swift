@@ -24,6 +24,9 @@ internal final class RUMWithheldEventBuffer {
         /// Memory bound for everything but views. Above it the least valuable events go first.
         static let bytesLimit = 64 * 1_024
         static let eventsLimit = 200
+        /// Actions with the same target name kept at most, the newest: a control tapped over and over must not push
+        /// the rest of the minute out of the buffer.
+        static let sameActionLimit = 20
         /// Views are the containers their events hang from, so they are kept out of the budget
         /// above; this only bounds pathological navigation counts.
         static let viewsLimit = 50
@@ -49,6 +52,8 @@ internal final class RUMWithheldEventBuffer {
         let time: Date
         let bytes: Int
         let tier: EvictionTier
+        /// The target name of an action, as the event mapper left it.
+        let actionName: String?
         let write: (Writer, _ claimingReplayRecords: Int64?) -> Void
         let discard: () -> Void
     }
@@ -120,6 +125,7 @@ internal final class RUMWithheldEventBuffer {
                 time: now,
                 bytes: eventBytes,
                 tier: event.evictionTier,
+                actionName: event.actionName,
                 write: write,
                 discard: completion
             )
@@ -127,6 +133,10 @@ internal final class RUMWithheldEventBuffer {
         bytes += eventBytes
 
         prune(now: now)
+        if let name = event.actionName, limitActions(named: name) {
+            // Views left with nothing to contain go too.
+            prune(now: now)
+        }
         while details.count > Constants.eventsLimit || bytes > Constants.bytesLimit {
             guard evictOne() else {
                 break
@@ -224,6 +234,18 @@ internal final class RUMWithheldEventBuffer {
         viewOrder.removeAll { views[$0] == nil }
     }
 
+    /// Drops the oldest actions with the given name past `Constants.sameActionLimit`. Returns whether any was dropped.
+    private func limitActions(named name: String) -> Bool {
+        let indices = details.indices.filter { details[$0].actionName == name }
+        let excess = indices.count - Constants.sameActionLimit
+        guard excess > 0 else {
+            return false
+        }
+        // From the highest index down, so the indices left to evict stay valid.
+        indices.prefix(excess).reversed().forEach { evict(at: $0) }
+        return true
+    }
+
     /// Removes one event of the least valuable tier present. Returns `false` when none is left.
     private func evictOne() -> Bool {
         for tier in [EvictionTier.first, .last] {
@@ -279,10 +301,13 @@ internal final class RUMWithheldEventBuffer {
 internal protocol RUMWithheldEvent: Codable {
     var viewID: String { get }
     var evictionTier: RUMWithheldEventBuffer.EvictionTier { get }
+    /// The target name of an action, `nil` for any other event.
+    var actionName: String? { get }
 }
 
 extension RUMWithheldEvent {
     var evictionTier: RUMWithheldEventBuffer.EvictionTier { .last }
+    var actionName: String? { nil }
 
     /// The same event, claiming the session's replay (`session.has_replay`) and, for a view, the
     /// records its view holds (`_dd.replay_stats.records_count`): a view that ended while the
@@ -335,6 +360,7 @@ extension RUMLongTaskEvent: RUMWithheldEvent {
 
 extension RUMActionEvent: RUMWithheldEvent {
     var viewID: String { view.id }
+    var actionName: String? { action.target?.name }
 }
 
 extension RUMVitalAppLaunchEvent: RUMWithheldEvent {

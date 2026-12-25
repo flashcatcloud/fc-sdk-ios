@@ -7,15 +7,28 @@
 #import <Foundation/Foundation.h>
 #import "DDCrashBeacon.h"
 
+#include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <mach/mach_time.h>
 #include <poll.h>
 #include <signal.h>
 #include <stdatomic.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/sysctl.h>
 #include <unistd.h>
+
+// FLASHCAT FORK - KSCrash's report-writing callback and the stack cursor it hands over.
+#if __has_include(<KSCrash/KSCrashConfiguration.h>)
+#import <KSCrash/KSCrashConfiguration.h>
+#import <KSCrash/KSCrashMonitorContext.h>
+#import <KSCrash/KSStackCursor.h>
+#else
+#import "KSCrashConfiguration.h"
+#import "KSCrashMonitorContext.h"
+#import "KSStackCursor.h"
+#endif
 
 // The fatal signals KSCrash 2.5 handles, minus SIGTERM: a SIGTERM is the system ending the process,
 // not a crash, and KSCrash writes no report for it.
@@ -36,7 +49,7 @@ static _Atomic int64_t g_launchTimeMs = 0;
 // `g_launchTimeMs` as it was when the crash fired: the context keeps updating on other threads while
 // the crashed thread waits, so the beacon and every result record take this copy.
 static _Atomic int64_t g_crashLaunchTimeMs = 0;
-static atomic_flag g_fired = ATOMIC_FLAG_INIT;
+static atomic_bool g_fired = false;
 // Set once the first fatal signal is done waiting for its beacon.
 static atomic_bool g_firstCrashSettled = false;
 
@@ -46,6 +59,11 @@ static char g_crashId[DDCrashBeaconIdLength + 1];
 static NSUncaughtExceptionHandler *g_previousExceptionHandler;
 static char g_exceptionName[128];
 static char g_exceptionReason[256];
+
+typedef void (*TerminateHandler)(void);
+static TerminateHandler g_previousTerminate;
+/// libc++abi's `__cxa_current_exception_type`, looked up at install: this file is not C++.
+static const void *(*g_currentExceptionType)(void);
 
 static int64_t elapsedMs(uint64_t since)
 {
@@ -133,7 +151,7 @@ static void waitForFirstCrash(void)
 void dd_crash_beacon_handle_crash(int sigNum)
 {
     // Only the first fatal signal sends the beacon.
-    if (!atomic_flag_test_and_set(&g_fired)) {
+    if (!atomic_exchange(&g_fired, true)) {
         atomic_store(&g_crashLaunchTimeMs, atomic_load(&g_launchTimeMs));
         waitForBeacon(sigNum);
         atomic_store(&g_firstCrashSettled, true);
@@ -162,15 +180,52 @@ static void handleSignal(int sigNum, siginfo_t *info, void *userContext)
     raise(sigNum);
 }
 
-/// Runs in ordinary code before KSCrash's own hook calls it: only keeps the name and reason, which
-/// the signal that follows (SIGABRT) does not carry.
+/// Called by KSCrash's own hook once the crash report is written, in ordinary code. Sends the beacon
+/// here rather than on the SIGABRT that follows: until that signal, the other crash reporters of the
+/// app handle the exception in turn, and one can end the process or change the signal handlers on
+/// the way (e.g. reinstall its own, which then ends the process on a further signal). The signal
+/// then finds the beacon settled.
 static void handleUncaughtException(NSException *exception)
 {
-    strlcpy(g_exceptionName, exception.name.UTF8String ?: "", sizeof(g_exceptionName));
-    strlcpy(g_exceptionReason, exception.reason.UTF8String ?: "", sizeof(g_exceptionReason));
+    // An exception object of another class than `NSException` reaches here only after the terminate
+    // handler sent the beacon (see `dd_crash_beacon_is_objc_exception_type`): the beacon thread may
+    // still read these then.
+    if (!atomic_load(&g_fired)) {
+        strlcpy(g_exceptionName, exception.name.UTF8String ?: "", sizeof(g_exceptionName));
+        strlcpy(g_exceptionReason, exception.reason.UTF8String ?: "", sizeof(g_exceptionReason));
+    }
+    dd_crash_beacon_handle_crash(SIGABRT);
     if (g_previousExceptionHandler != NULL) {
         g_previousExceptionHandler(exception);
     }
+}
+
+/// Whether the exception terminating the process is an Objective-C one, from its `std::type_info`:
+/// KSCrash's own check (the type name), which leaves those to the uncaught exception handler. Like
+/// KSCrash, it takes an object of a subclass of `NSException` (whose class name the type name is)
+/// for a C++ exception: its beacon then carries the signal only, as the report does. On
+/// arm64, libc++ sets the top bit of the name pointer of a type that may have several `type_info`s;
+/// `std::type_info::name()` clears it, as here.
+bool dd_crash_beacon_is_objc_exception_type(const void *exceptionType)
+{
+    uintptr_t name = *(const uintptr_t *)((const char *)exceptionType + sizeof(void *)) & ~((uintptr_t)1 << 63);
+    return name != 0 && strcmp((const char *)name, "NSException") == 0;
+}
+
+/// Called by KSCrash's terminate handler once the report of an uncaught C++ exception is written,
+/// for the same reason as `handleUncaughtException`. Hands over to the previous terminate handler
+/// with a tail call, so that no frame of this file is on the stack other crash reporters record.
+static void handleTerminate(void)
+{
+    const void *exceptionType = g_currentExceptionType();
+    if (exceptionType != NULL && !dd_crash_beacon_is_objc_exception_type(exceptionType)) {
+        dd_crash_beacon_handle_crash(SIGABRT);
+    }
+    TerminateHandler next = g_previousTerminate;
+    if (next == NULL) {
+        abort();
+    }
+    __attribute__((musttail)) return next();
 }
 
 static bool isBeingTraced(void)
@@ -225,6 +280,12 @@ bool dd_crash_beacon_install(const char *resultPath, const char *crashId)
 
     g_previousExceptionHandler = NSGetUncaughtExceptionHandler();
     NSSetUncaughtExceptionHandler(&handleUncaughtException);
+
+    TerminateHandler (*setTerminate)(TerminateHandler) = dlsym(RTLD_DEFAULT, "_ZSt13set_terminatePFvvE");
+    g_currentExceptionType = dlsym(RTLD_DEFAULT, "__cxa_current_exception_type");
+    if (setTerminate != NULL && g_currentExceptionType != NULL) {
+        g_previousTerminate = setTerminate(&handleTerminate);
+    }
     return true;
 }
 
@@ -273,4 +334,66 @@ void dd_crash_beacon_finish(DDCrashBeaconResult result, int32_t durationMs)
     recordResult(result, durationMs);
     unsigned char byte = 1;
     write(g_ackPipe[1], &byte, 1);
+}
+
+// MARK: - Crashed thread stack
+
+static atomic_bool g_recordsStack = false;
+static atomic_flag g_stackTaken = ATOMIC_FLAG_INIT;
+static atomic_bool g_stackReady = false;
+static uintptr_t g_stack[DDCrashBeaconMaxStackFrames];
+static int g_stackCount = 0;
+static bool g_stackTruncated = false;
+/// The id of the KSCrash monitor that caught the crash: a string constant of KSCrash.
+static const char *g_stackMonitorId = NULL;
+
+/// Runs on the thread that handles the crash, before KSCrash writes the report: async-signal-safe.
+/// It reads the stack through a copy of KSCrash's cursor only, which reads memory safely; nothing
+/// here allocates, locks or dereferences a pointer of its own.
+static void willWriteReport(KSCrash_ExceptionHandlingPlan *const plan, const struct KSCrash_MonitorContext *context)
+{
+    if (!plan->isFatal || plan->crashedDuringExceptionHandling || context->stackCursor == NULL) {
+        return;
+    }
+    if (!atomic_load(&g_recordsStack) || !atomic_load(&g_armed)) {
+        return;
+    }
+    // Only the first fatal crash: its beacon is the one sent.
+    if (atomic_flag_test_and_set(&g_stackTaken)) {
+        return;
+    }
+
+    // The report writer walks its own copy of the same cursor, so it gets the same frames.
+    KSStackCursor cursor = *(const KSStackCursor *)context->stackCursor;
+    cursor.resetCursor(&cursor);
+    int count = 0;
+    while (count < DDCrashBeaconMaxStackFrames && cursor.advanceCursor(&cursor)) {
+        g_stack[count++] = cursor.stackEntry.address;
+    }
+    g_stackCount = count;
+    // A stack overflow is cut short by the cursor too.
+    g_stackTruncated = context->isStackOverflow || (count == DDCrashBeaconMaxStackFrames && cursor.advanceCursor(&cursor));
+    g_stackMonitorId = context->monitorId;
+    atomic_store(&g_stackReady, true);
+}
+
+void dd_crash_beacon_set_records_stack(bool recordsStack) { atomic_store(&g_recordsStack, recordsStack); }
+
+int dd_crash_beacon_crash_stack(uintptr_t *addresses, bool *isTruncated, bool *isCppException)
+{
+    *isTruncated = false;
+    *isCppException = false;
+    if (!atomic_load(&g_stackReady)) {
+        return -1;
+    }
+    memcpy(addresses, g_stack, sizeof(uintptr_t) * (size_t)g_stackCount);
+    *isTruncated = g_stackTruncated;
+    // The monitor id the report's `cpp_exception` type comes from.
+    *isCppException = g_stackMonitorId != NULL && strcmp(g_stackMonitorId, "CPPException") == 0;
+    return g_stackCount;
+}
+
+void dd_crash_beacon_configure_crash_reporter(NSObject *configuration)
+{
+    ((KSCrashConfiguration *)configuration).willWriteReportCallback = &willWriteReport;
 }
