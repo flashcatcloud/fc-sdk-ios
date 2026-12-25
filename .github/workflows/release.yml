@@ -152,6 +152,7 @@ jobs:
         module:
           - FlashcatTrace
           - FlashcatRUM
+          - FlashcatSessionReplay
           - FlashcatLogs-NoOp
           - FlashcatCrashReporting
           - FlashcatWebViewTracking
@@ -257,6 +258,7 @@ jobs:
           [
             FlashcatTrace,
             FlashcatRUM,
+            FlashcatSessionReplay,
             FlashcatLogs-NoOp,
             FlashcatCrashReporting,
             FlashcatWebViewTracking,

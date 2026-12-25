@@ -53,7 +53,7 @@ let package = Package(
             targets: ["DatadogWebViewTracking"]
         ),
         .library(
-            name: "FlashcatSessionReplay-NoOp",
+            name: "FlashcatSessionReplay",
             targets: ["DatadogSessionReplay"]
         ),
     ],
@@ -202,13 +202,9 @@ let package = Package(
         .target(
             name: "DatadogSessionReplay",
             dependencies: ["DatadogInternal"],
-            path: "DatadogSessionReplay/Sources",
-            swiftSettings: [.define("FC_NOOP_SESSION_REPLAY")]
+            path: "DatadogSessionReplay/Sources"
         ),
-        // DatadogSessionReplayTests excluded from SPM: the DatadogSessionReplay target is compiled
-        // No-Op here (FC_NOOP_SESSION_REPLAY), but these tests assert the real Session Replay
-        // behavior, so `swift test` would fail against the No-Op module. Real tests run via the
-        // Xcode project (make test-ios).
+        // DatadogSessionReplayTests run via the Xcode project (make test-ios).
         // .testTarget(
         //     name: "DatadogSessionReplayTests",
         //     dependencies: [

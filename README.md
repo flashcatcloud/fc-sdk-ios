@@ -15,7 +15,7 @@ This SDK is forked from [Datadog iOS SDK](https://github.com/DataDog/dd-sdk-ios)
 - **Endpoint**: Data is sent to Flashcat Cloud (`flashcat.cloud`) instead of Datadog
 - **Site Configuration**: Uses `FlashcatSite` with `.cn` and `.staging` options
 - **Naming**: Distribution names are renamed (e.g., `FlashcatCore`, `FlashcatRUM`, `FlashcatTrace`), while Swift module imports remain `Datadog*`
-- **Disabled Modules**: `DatadogLogs`, `DatadogSessionReplay`, `DatadogFlags`, `DatadogProfiling` are currently not available
+- **Disabled Modules**: `DatadogLogs`, `DatadogFlags`, `DatadogProfiling` are currently not available
 
 ## Available Modules
 
@@ -26,6 +26,7 @@ This SDK is forked from [Datadog iOS SDK](https://github.com/DataDog/dd-sdk-ios)
 | `FlashcatTrace` | Distributed tracing with OpenTelemetry support |
 | `FlashcatCrashReporting` | Crash detection and reporting |
 | `FlashcatWebViewTracking` | WebView tracking for hybrid mobile applications |
+| `FlashcatSessionReplay` | Session Replay: records the screens of a RUM session as wireframes (iOS only) |
 
 ## Installation
 
@@ -50,6 +51,7 @@ Then add the products you need:
         .product(name: "FlashcatTrace", package: "fc-sdk-ios"),
         .product(name: "FlashcatCrashReporting", package: "fc-sdk-ios"),
         .product(name: "FlashcatWebViewTracking", package: "fc-sdk-ios"),
+        .product(name: "FlashcatSessionReplay", package: "fc-sdk-ios"),
     ]
 )
 ```
@@ -64,6 +66,7 @@ pod 'FlashcatRUM'
 pod 'FlashcatTrace'
 pod 'FlashcatCrashReporting'
 pod 'FlashcatWebViewTracking'
+pod 'FlashcatSessionReplay'
 ```
 
 ## Getting Started
@@ -118,6 +121,18 @@ import WebKit
 let webView = WKWebView(...)
 WebViewTracking.enable(webView: webView)
 ```
+
+### Session Replay
+
+Enable it after RUM. By default all text and images are masked and touches are not recorded:
+
+```swift
+import DatadogSessionReplay
+
+SessionReplay.enable(with: SessionReplay.Configuration(replaySampleRate: 20))
+```
+
+With `textAndInputPrivacyLevel: .maskSensitiveInputs`, a text field is masked only when it is a secure text entry or its `textContentType` marks it as sensitive (`.telephoneNumber`, `.oneTimeCode`, `.emailAddress`, ...). A number pad keyboard alone is not enough.
 
 ## Documentation
 
