@@ -15,8 +15,15 @@ class UITabBarRecorderTests: XCTestCase {
     private let recorder = UITabBarRecorder(identifier: UUID())
 
     func testWhenViewIsOfExpectedType() throws {
+        // Given
+        let fixtures: [ViewAttributes.Fixture] = [
+            .visible(.noAppearance),
+            .visible(.someAppearance),
+            .opaque
+        ]
+
         // When
-        let tabBar = UITabBar.mock(withFixture: .allCases.randomElement()!)
+        let tabBar = UITabBar.mock(withFixture: fixtures.randomElement()!)
         let viewAttributes = ViewAttributes(view: tabBar, frame: tabBar.frame, clip: tabBar.frame, overrides: .mockAny())
 
         // Then
@@ -24,6 +31,25 @@ class UITabBarRecorderTests: XCTestCase {
         XCTAssertTrue(semantics is SpecificElement)
         XCTAssertEqual(semantics.subtreeStrategy, .ignore)
         XCTAssertTrue(semantics.nodes.first?.wireframesBuilder is UITabBarWireframesBuilder)
+    }
+
+    func testWhenTabBarIsNotVisible_itRecordsNothing() throws {
+        // Given
+        let hidden = UITabBar.mock(withFixture: .visible(.someAppearance))
+        hidden.isHidden = true
+        let transparent = UITabBar.mock(withFixture: .visible(.someAppearance))
+        transparent.alpha = 0
+
+        for tabBar in [hidden, transparent] {
+            // When
+            let viewAttributes = ViewAttributes(view: tabBar, frame: tabBar.frame, clip: tabBar.frame, overrides: .mockAny())
+            let semantics = try XCTUnwrap(recorder.semantics(of: tabBar, with: viewAttributes, in: .mockAny()))
+
+            // Then
+            XCTAssertTrue(semantics is InvisibleElement)
+            XCTAssertEqual(semantics.subtreeStrategy, .ignore)
+            XCTAssertTrue(semantics.nodes.isEmpty)
+        }
     }
 
     func testWhenViewIsNotOfExpectedType() {
