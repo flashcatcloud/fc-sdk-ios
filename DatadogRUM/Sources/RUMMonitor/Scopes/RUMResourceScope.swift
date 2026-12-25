@@ -115,9 +115,22 @@ internal class RUMResourceScope: RUMScope {
 
     // MARK: - Sending RUM Events
 
+    /// Whether the app was in the background at any point between `start` and `end`.
+    ///
+    /// When the user launches an app that uses scenes, its state is `background` until the first scene enters
+    /// the foreground, although the app is not suspended. That part of the launch does not count as background.
+    private func spansBackground(from start: Date, to end: Date, in context: DatadogContext) -> Bool {
+        let history = context.applicationStateHistory
+        var start = start
+        if context.launchInfo.launchReason == .userLaunch, history.initialState == .background {
+            start = max(start, history.firstForegroundDate ?? .distantFuture)
+        }
+        return start < end && history.containsState(during: start...end) { !$0.isRunningInForeground }
+    }
+
     private func sendResourceEvent(on command: RUMStopResourceCommand, context: DatadogContext, writer: Writer) {
         let resourceStartTime: Date
-        let resourceDuration: TimeInterval
+        let resourceEndTime: Date
         let size: Int64?
 
         // Check trace attributes
@@ -159,13 +172,24 @@ internal class RUMResourceScope: RUMScope {
         // Metrics values take precedence over other values.
         if let metrics = resourceMetrics {
             resourceStartTime = metrics.fetch.start
-            resourceDuration = metrics.fetch.end.timeIntervalSince(metrics.fetch.start)
+            resourceEndTime = metrics.fetch.end
             size = metrics.responseSize ?? command.size
         } else {
             resourceStartTime = resourceLoadingStartTime
-            resourceDuration = command.time.timeIntervalSince(resourceLoadingStartTime)
+            resourceEndTime = command.time
             size = command.size
         }
+        let resourceDuration = resourceEndTime.timeIntervalSince(resourceStartTime)
+
+        // FLASHCAT FORK - while the app is suspended in the background, a response that arrives is
+        // only processed once the app resumes, so the measured interval includes the suspended time.
+        // Such a resource is still reported, but without a duration, so it does not skew duration
+        // statistics. Same foreground rule as the Time-to-Network-Settled metric (`TNSMetric`).
+        let spannedBackground = spansBackground(
+            from: min(resourceStartTime, resourceEndTime),
+            to: max(resourceStartTime, resourceEndTime),
+            in: context
+        )
 
         // Write resource event
         let resourceEvent = RUMResourceEvent(
@@ -221,7 +245,7 @@ internal class RUMResourceScope: RUMScope {
                         start: metric.start.timeIntervalSince(resourceStartTime).dd.toInt64Nanoseconds
                     )
                 },
-                duration: resolveResourceDuration(resourceDuration),
+                duration: spannedBackground ? nil : resolveResourceDuration(resourceDuration),
                 encodedBodySize: nil,
                 firstByte: resourceMetrics?.firstByte.map { metric in
                     .init(
@@ -276,7 +300,7 @@ internal class RUMResourceScope: RUMScope {
             writer.write(value: event)
             onResourceEvent(true)
             networkSettledMetric.trackResourceEnd(
-                at: resourceMetrics?.fetch.end ?? command.time,
+                at: resourceEndTime,
                 resourceID: resourceUUID,
                 resourceDuration: resourceDuration
             )
