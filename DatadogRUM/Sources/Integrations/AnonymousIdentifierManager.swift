@@ -28,9 +28,7 @@ internal class AnonymousIdentifierManager: AnonymousIdentifierManaging {
 
     func manageAnonymousIdentifier(shouldTrack: Bool) {
         if shouldTrack {
-            let read = DispatchSemaphore(value: 0)
             featureScope.rumDataStore.value(forKey: .anonymousId) { [weak self] (anonymousId: String?) in
-                defer { read.signal() }
                 if let anonymousId {
                     self?.featureScope.set(anonymousId: anonymousId)
                 } else {
@@ -44,6 +42,13 @@ internal class AnonymousIdentifierManager: AnonymousIdentifierManaging {
             // otherwise a view that ends before the read completes never carries it.
             // The wait is bounded: this runs on the main thread, and the read is queued behind the batch reads and
             // writes of all features. After a timeout the identifier is set as soon as the read completes.
+            // Flushing from a high priority queue raises the priority of the data store queue; a semaphore does not.
+            let dataStore = featureScope.dataStore
+            let read = DispatchSemaphore(value: 0)
+            DispatchQueue.global(qos: .userInteractive).async {
+                dataStore.flush()
+                read.signal()
+            }
             _ = read.wait(timeout: .now() + Self.readTimeout)
         } else {
             featureScope.rumDataStore.removeValue(forKey: .anonymousId)

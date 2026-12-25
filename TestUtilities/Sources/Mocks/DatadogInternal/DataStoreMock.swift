@@ -11,7 +11,7 @@ public class DataStoreMock: DataStore {
     @ReadWriteLock
     public var storage: [String: DataStoreValueResult]
 
-    /// When set, `value(forKey:callback:)` answers asynchronously on this queue,
+    /// When set, `value(forKey:callback:)` answers asynchronously on this queue and `flush()` waits for it,
     /// like the SDK's data store does. When `nil`, values are returned synchronously.
     public var queue: DispatchQueue?
 
@@ -40,7 +40,7 @@ public class DataStoreMock: DataStore {
     }
 
     public func flush() {
-        // no-op
+        queue?.sync {}
     }
 
     // MARK: - Side Effects Observation
