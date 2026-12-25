@@ -124,7 +124,7 @@ WebViewTracking.enable(webView: webView)
 
 ### Session Replay
 
-Enable it after RUM. By default all text and images are masked and touches are not recorded:
+Enable it after RUM. By default all text and images are masked, touches are not recorded, and every sampled RUM session is recorded (`replaySampleRate` is 100):
 
 ```swift
 import DatadogSessionReplay
@@ -133,6 +133,8 @@ SessionReplay.enable(with: SessionReplay.Configuration(replaySampleRate: 20))
 ```
 
 With `textAndInputPrivacyLevel: .maskSensitiveInputs`, a text field is masked only when it is a secure text entry or its `textContentType` marks it as sensitive (`.telephoneNumber`, `.oneTimeCode`, `.emailAddress`, ...). A number pad keyboard alone is not enough.
+
+Recording of SwiftUI content is off by default; turn it on with `featureFlags: [.swiftui: true]`.
 
 ## Documentation
 
