@@ -53,6 +53,9 @@ public struct AppStateHistory: Codable, Equatable {
     /// The most recent recorded app state.
     public var currentState: AppState { snapshots.last?.state ?? initialState }
 
+    /// The date of the first recorded foreground state, or `nil` if the app was not in the foreground yet.
+    public var firstForegroundDate: Date? { snapshots.first { $0.state.isRunningInForeground }?.date }
+
     /// Creates a new `AppStateHistory` with an initial state.
     ///
     /// - Parameters:

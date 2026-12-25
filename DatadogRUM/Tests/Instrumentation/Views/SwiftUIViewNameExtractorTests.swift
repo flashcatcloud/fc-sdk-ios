@@ -230,34 +230,42 @@ class SwiftUIViewNameExtractorTests: XCTestCase {
 
 // MARK: - Pages used to read real SwiftUI type names
 
+@available(iOS 13.0, tvOS 13.0, *)
 private struct PageView: View {
     var body: some View { Text("page") }
 }
 
+@available(iOS 13.0, tvOS 13.0, *)
 private struct OrderPage: View {
     var body: some View { Text("order") }
 }
 
+@available(iOS 13.0, tvOS 13.0, *)
 private struct GenericPageView<Model>: View {
     var body: some View { Text("generic") }
 }
 
+@available(iOS 13.0, tvOS 13.0, *)
 private enum PageNamespace {
     struct NestedView: View {
         var body: some View { Text("nested") }
     }
 }
 
+@available(iOS 13.0, tvOS 13.0, *)
 private struct PrivatePageView: View {
     var body: some View { Text("private") }
 }
 
+@available(iOS 13.0, tvOS 13.0, *)
 private final class PageModel: ObservableObject {}
 
+@available(iOS 13.0, tvOS 13.0, *)
 private struct PageActionKey: EnvironmentKey {
     static let defaultValue: (() -> Void)? = nil
 }
 
+@available(iOS 13.0, tvOS 13.0, *)
 private extension EnvironmentValues {
     var pageAction: (() -> Void)? {
         get { self[PageActionKey.self] }

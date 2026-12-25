@@ -23,6 +23,10 @@ internal final class UITabBarRecorder: NodeRecorder {
             return nil
         }
 
+        guard attributes.isVisible else {
+            return InvisibleElement.constant
+        }
+
         let builder = UITabBarWireframesBuilder(
             wireframeRect: inferOccupiedFrame(of: tabBar, in: context),
             wireframeID: context.ids.nodeID(view: tabBar, nodeRecorder: self),
