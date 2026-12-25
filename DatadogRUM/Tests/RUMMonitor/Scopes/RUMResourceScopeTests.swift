@@ -1008,9 +1008,11 @@ class RUMResourceScopeTests: XCTestCase {
     private func sendResource(
         startingAt start: Date,
         appStateHistory: AppStateHistory,
+        launchReason: LaunchReason = .userLaunch,
         metrics: ResourceMetrics? = nil
     ) throws -> RUMResourceEvent {
         var context = self.context
+        context.launchInfo = .mockWith(launchReason: launchReason)
         context.applicationStateHistory = appStateHistory
         let writer = FileWriterMock()
         let scope = RUMResourceScope.mockWith(
@@ -1105,7 +1107,44 @@ class RUMResourceScopeTests: XCTestCase {
             ]
         )
 
-        let event = try sendResource(startingAt: start, appStateHistory: history)
+        for launchReason in [LaunchReason.backgroundLaunch, .prewarming] {
+            let event = try sendResource(startingAt: start, appStateHistory: history, launchReason: launchReason)
+            XCTAssertNil(event.resource.duration)
+        }
+    }
+
+    func testGivenUserLaunchReportedAsBackground_whenResourceStartsBeforeFirstForeground_itSendsResourceDuration() throws {
+        // An app that uses scenes is in `background` state until its first scene enters the foreground.
+        let start: Date = .mockDecember15th2019At10AMUTC()
+        let launchedInForeground: AppStateHistory = .mockWith(
+            initialState: .background,
+            date: start.addingTimeInterval(-1),
+            transitions: [
+                (state: .inactive, date: start.addingTimeInterval(2)),
+                (state: .active, date: start.addingTimeInterval(3)),
+            ]
+        )
+        let notInForegroundYet: AppStateHistory = .mockWith(initialState: .background, date: start.addingTimeInterval(-1))
+
+        for history in [launchedInForeground, notInForegroundYet] {
+            let event = try sendResource(startingAt: start, appStateHistory: history, launchReason: .userLaunch)
+            XCTAssertEqual(event.resource.duration, 10_000_000_000)
+        }
+    }
+
+    func testGivenUserLaunchReportedAsBackground_whenAppEntersBackgroundLater_itSendsResourceWithoutDuration() throws {
+        let start: Date = .mockDecember15th2019At10AMUTC()
+        let history: AppStateHistory = .mockWith(
+            initialState: .background,
+            date: start.addingTimeInterval(-1),
+            transitions: [
+                (state: .active, date: start.addingTimeInterval(1)),
+                (state: .background, date: start.addingTimeInterval(4)),
+                (state: .active, date: start.addingTimeInterval(8)),
+            ]
+        )
+
+        let event = try sendResource(startingAt: start, appStateHistory: history, launchReason: .userLaunch)
 
         XCTAssertNil(event.resource.duration)
     }
