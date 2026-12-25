@@ -9,12 +9,17 @@
 
 ## [Unreleased]
 
+### Breaking Changes
+
+- The no-op Session Replay is removed: the SPM library `FlashcatSessionReplay-NoOp` and the `FlashcatSessionReplay-NoOp` podspec. Depend on `FlashcatSessionReplay` instead. An existing `SessionReplay.enable(with:)` call, which did nothing so far, then starts recording, for every sampled RUM session unless `replaySampleRate` is set (default 100).
+
 ### Changed
 
 - A RUM resource whose request spans a period with the app in the background (including one started while the app is in the background) is reported without `resource.duration`: a response that arrives while the app is suspended is only processed once the app resumes, so the measured time includes the suspended time. Everything else on the resource (URL, method, status code, size, timing phases, trace ids) is unchanged; `inactive` counts as foreground, as for the Time-to-Network-Settled metric, and so does the time before the first foreground when the user launches the app.
 
 ### Added
 
+- Session Replay: the `FlashcatSessionReplay` library (SPM) and pod (CocoaPods) record the screens of a RUM session as wireframes. Nothing is recorded until the app calls `SessionReplay.enable(with:)`; by default all text and images are masked and touches are not recorded.
 - The crash beacon carries the top of the crashed thread's stack (`CrashReporting.Configuration(crashBeaconStackEnabled:)`, default `true`, only used with `crashBeaconEnabled`; Objective-C: `enable(symbolicateInProcess:handlesMachExceptions:takesOverCrashHandlers:crashBeaconEnabled:crashBeaconStackEnabled:)`), so a crash whose late report never arrives still shows where it happened.
   - `crash_stack` holds as many frames as fit in the beacon's 8 KB, in the lines of the late report's `error.stack` (with function names when `symbolicateInProcess` is on), and `crash_binary_images` the images they are in, in the form of `error.binary_images`. The beacon also carries `source_type` and `arch`, as the late report's error does.
   - The stack is the one KSCrash walks for the report: on the crashed thread, before the report is written, a callback copies KSCrash's stack cursor and keeps the return addresses in a buffer allocated at startup, without allocating, locking or running Objective-C or Swift. The beacon thread resolves them to images and symbols; a beacon never waits for a stack.

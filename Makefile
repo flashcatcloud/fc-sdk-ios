@@ -454,7 +454,6 @@ release-publish-dependent-podspecs:
 # Publish No-Op podspecs
 release-publish-noop-podspecs:
 	@$(MAKE) release-publish-podspec PODSPEC_NAME="FlashcatLogs-NoOp.podspec"
-	@$(MAKE) release-publish-podspec PODSPEC_NAME="FlashcatSessionReplay-NoOp.podspec"
 
 # Set ot update CI secrets
 set-ci-secret:
