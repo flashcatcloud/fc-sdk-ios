@@ -58,7 +58,7 @@ let package = Package(
         ),
     ],
     dependencies: [
-        .package(url: "https://github.com/kstenerud/KSCrash.git", .upToNextMinor(from: "2.5.1")),
+        .package(url: "https://github.com/kstenerud/KSCrash.git", exact: "2.5.1"),
         .package(url: "https://github.com/open-telemetry/opentelemetry-swift-core", .upToNextMinor(from: "2.3.0")),
     ],
     targets: [
@@ -168,6 +168,10 @@ let package = Package(
         ),
         .target(
             name: "DatadogCrashReportingPrivate",
+            dependencies: [
+                // FLASHCAT FORK - the crash beacon reads the crashed thread's stack from KSCrash's callback.
+                .product(name: "Recording", package: "KSCrash")
+            ],
             path: "DatadogCrashReporting/Private"
         ),
         .testTarget(

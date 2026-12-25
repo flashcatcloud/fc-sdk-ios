@@ -22,6 +22,29 @@ env:
   XCODE_VERSION: "16.4"
 
 jobs:
+  release-notes:
+    name: Prepare Release Notes
+    runs-on: ubuntu-latest
+    if: ${{ (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && !inputs.dry_run) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - name: Extract release notes
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-+.][0-9A-Za-z.-]+)*$ ]] || { echo "::error::Invalid version tag: $TAG"; exit 1; }
+          bash .github/scripts/extract-release-notes.sh --changelog CHANGELOG.md --version "${TAG#v}" --level 2 --output release-notes.md
+
+      - name: Upload release notes
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-notes
+          path: release-notes.md
+          if-no-files-found: error
+
   unit-tests:
     name: Unit Tests (iOS)
     runs-on: macos-15
@@ -163,9 +186,9 @@ jobs:
   publish-cocoapods-internal:
     name: Publish CocoaPods (Internal)
     runs-on: macos-15
-    needs: [unit-tests, validate-internal, validate-core, validate-modules]
+    needs: [unit-tests, validate-internal, validate-core, validate-modules, release-notes]
     # Only run on tag push or manual workflow dispatch (not on publish-new branch push)
-    if: ${{ startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && !inputs.dry_run) }}
+    if: ${{ (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && !inputs.dry_run) }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -189,17 +212,32 @@ jobs:
             echo "version=${GITHUB_REF#refs/tags/}" >> $GITHUB_OUTPUT
           fi
 
-      - name: Publish FlashcatInternal
+      - name: Configure specs repository access
         env:
-          COCOAPODS_TRUNK_TOKEN: ${{ secrets.COCOAPODS_TRUNK_TOKEN }}
+          SPECS_DEPLOY_KEY: ${{ secrets.SPECS_DEPLOY_KEY }}
         run: |
-          ./tools/release/trunk-push-if-missing.sh FlashcatInternal.podspec
+          mkdir -p ~/.ssh
+          printf '%s\n' "$SPECS_DEPLOY_KEY" > ~/.ssh/fc_sdk_ios_specs
+          chmod 600 ~/.ssh/fc_sdk_ios_specs
+          echo "GIT_SSH_COMMAND=ssh -i $HOME/.ssh/fc_sdk_ios_specs -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new" >> "$GITHUB_ENV"
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+      - name: Check out the release tools of this workflow
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: .release-tools
+          sparse-checkout: tools/release
+
+      - name: Publish FlashcatInternal
+        run: .release-tools/tools/release/specs-push-if-missing.sh FlashcatInternal.podspec
 
   publish-cocoapods-core:
     name: Publish CocoaPods (Core)
     runs-on: macos-15
     needs: publish-cocoapods-internal
-    if: ${{ startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && !inputs.dry_run) }}
+    if: ${{ (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && !inputs.dry_run) }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -214,20 +252,32 @@ jobs:
           ruby-version: "3.2"
           bundler-cache: true
 
-      - name: Wait for CDN sync
-        run: sleep 600 # Wait 10 minutes for CocoaPods CDN to sync FlashcatInternal
+      - name: Configure specs repository access
+        env:
+          SPECS_DEPLOY_KEY: ${{ secrets.SPECS_DEPLOY_KEY }}
+        run: |
+          mkdir -p ~/.ssh
+          printf '%s\n' "$SPECS_DEPLOY_KEY" > ~/.ssh/fc_sdk_ios_specs
+          chmod 600 ~/.ssh/fc_sdk_ios_specs
+          echo "GIT_SSH_COMMAND=ssh -i $HOME/.ssh/fc_sdk_ios_specs -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new" >> "$GITHUB_ENV"
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+      - name: Check out the release tools of this workflow
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: .release-tools
+          sparse-checkout: tools/release
 
       - name: Publish FlashcatCore
-        env:
-          COCOAPODS_TRUNK_TOKEN: ${{ secrets.COCOAPODS_TRUNK_TOKEN }}
-        run: |
-          ./tools/release/trunk-push-if-missing.sh FlashcatCore.podspec
+        run: .release-tools/tools/release/specs-push-if-missing.sh FlashcatCore.podspec
 
   publish-cocoapods-modules:
     name: Publish CocoaPods (Modules)
     runs-on: macos-15
     needs: publish-cocoapods-core
-    if: ${{ startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && !inputs.dry_run) }}
+    if: ${{ (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && !inputs.dry_run) }}
     strategy:
       matrix:
         module:
@@ -239,6 +289,8 @@ jobs:
             FlashcatWebViewTracking,
           ]
       fail-fast: false
+      # Every module commits to the same specs repository; one push at a time avoids rejected pushes.
+      max-parallel: 1
     steps:
       - uses: actions/checkout@v4
         with:
@@ -253,14 +305,51 @@ jobs:
           ruby-version: "3.2"
           bundler-cache: true
 
-      - name: Wait for CDN sync
-        run: sleep 600 # Wait 10 minutes for CocoaPods CDN to sync FlashcatCore
+      - name: Configure specs repository access
+        env:
+          SPECS_DEPLOY_KEY: ${{ secrets.SPECS_DEPLOY_KEY }}
+        run: |
+          mkdir -p ~/.ssh
+          printf '%s\n' "$SPECS_DEPLOY_KEY" > ~/.ssh/fc_sdk_ios_specs
+          chmod 600 ~/.ssh/fc_sdk_ios_specs
+          echo "GIT_SSH_COMMAND=ssh -i $HOME/.ssh/fc_sdk_ios_specs -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new" >> "$GITHUB_ENV"
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+      - name: Check out the release tools of this workflow
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: .release-tools
+          sparse-checkout: tools/release
 
       - name: Publish ${{ matrix.module }}
+        run: .release-tools/tools/release/specs-push-if-missing.sh ${{ matrix.module }}.podspec
+
+  github-release:
+    name: Publish GitHub Release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    needs: [publish-cocoapods-modules, release-notes]
+    if: ${{ (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && !inputs.dry_run) }}
+    steps:
+      - name: Download release notes
+        uses: actions/download-artifact@v4
+        with:
+          name: release-notes
+
+      - name: Create or update GitHub Release
         env:
-          COCOAPODS_TRUNK_TOKEN: ${{ secrets.COCOAPODS_TRUNK_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ inputs.tag || github.ref_name }}
         run: |
-          ./tools/release/trunk-push-if-missing.sh ${{ matrix.module }}.podspec
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --notes-file release-notes.md
+          else
+            gh release create "$TAG" --title "$TAG" --notes-file release-notes.md --verify-tag
+          fi
 
   summary:
     name: Release Summary
@@ -271,9 +360,11 @@ jobs:
         validate-internal,
         validate-core,
         validate-modules,
+        release-notes,
         publish-cocoapods-internal,
         publish-cocoapods-core,
         publish-cocoapods-modules,
+        github-release,
       ]
     if: always()
     steps:
@@ -285,6 +376,10 @@ jobs:
           echo "- Validation Internal: ${{ needs.validate-internal.result }}" >> $GITHUB_STEP_SUMMARY
           echo "- Validation Core: ${{ needs.validate-core.result }}" >> $GITHUB_STEP_SUMMARY
           echo "- Validation Modules: ${{ needs.validate-modules.result }}" >> $GITHUB_STEP_SUMMARY
+          if [ "${{ needs.release-notes.result }}" != "skipped" ]; then
+            echo "- Release Notes: ${{ needs.release-notes.result }}" >> $GITHUB_STEP_SUMMARY
+            echo "- GitHub Release: ${{ needs.github-release.result }}" >> $GITHUB_STEP_SUMMARY
+          fi
           if [ "${{ needs.publish-cocoapods-internal.result }}" != "skipped" ]; then
             echo "- FlashcatInternal: ${{ needs.publish-cocoapods-internal.result }}" >> $GITHUB_STEP_SUMMARY
             echo "- FlashcatCore: ${{ needs.publish-cocoapods-core.result }}" >> $GITHUB_STEP_SUMMARY
@@ -301,8 +396,9 @@ jobs:
         publish-cocoapods-internal,
         publish-cocoapods-core,
         publish-cocoapods-modules,
+        github-release,
       ]
-    if: ${{ success() && (startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && !inputs.dry_run)) }}
+    if: ${{ success() && ((github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && !inputs.dry_run)) }}
     steps:
       - name: Notify deployment success
         uses: zcong1993/actions-ding@master
@@ -343,11 +439,13 @@ jobs:
         validate-internal,
         validate-core,
         validate-modules,
+        release-notes,
         publish-cocoapods-internal,
         publish-cocoapods-core,
         publish-cocoapods-modules,
+        github-release,
       ]
-    if: ${{ failure() && (startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && !inputs.dry_run)) }}
+    if: ${{ failure() && ((github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && !inputs.dry_run)) }}
     steps:
       - name: Notify deployment failure
         uses: zcong1993/actions-ding@master

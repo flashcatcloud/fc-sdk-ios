@@ -265,3 +265,19 @@ update this file to help future agents avoid the same pitfalls.
 | Build SPM | `make spm-build-ios` |
 | API surface | `make api-surface` |
 
+
+## Release Notes
+
+Every release publishes this version's section of `CHANGELOG.md` as the GitHub Release body. The release workflow cuts that section out with `.github/scripts/extract-release-notes.sh` **before anything is published**, and the run fails when the section is missing, empty, or present more than once. There is no fallback text, so a release without notes does not go out.
+
+- Write the section before you tag the release: rename the `## [Unreleased]` heading to the version.
+- Write user-facing changes only: what someone using the SDK will notice (new features, fixes, behaviour changes, required migrations). Leave out CI, refactoring and test-only changes.
+- Use exactly the heading format below. The version in the heading must equal the version being released.
+- `.github/scripts/extract-release-notes.sh` is shared by all Flashcat SDK repositories. Keep it byte-identical to the other copies; change it everywhere or not at all.
+
+Heading: `## [X.Y.Z] - YYYY-MM-DD`.
+
+Releases run from `.github/workflows/release.yml`:
+
+- **Push a `vX.Y.Z` tag** on `publish` → validates, publishes the pods to CocoaPods, then creates the GitHub Release.
+- **Run it manually** with the `tag` input → `dry_run` (the default) publishes nothing and creates no Release; with `dry_run` off it behaves like the tag push, and the `CHANGELOG.md` section is checked first.
