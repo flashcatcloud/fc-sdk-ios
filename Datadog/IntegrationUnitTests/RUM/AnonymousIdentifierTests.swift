@@ -33,6 +33,20 @@ class AnonymousIdentifierTests: XCTestCase {
         assertAnonymousIdentifier(isSet: true, in: session)
     }
 
+    func test_itSetsAnonymousIdentifierInFirstEvents() throws {
+        // When
+        RUM.enable(with: RUM.Configuration(applicationID: .mockAny(), trackAnonymousUser: true), in: core)
+        RUMMonitor.shared(in: core).startView(key: .mockRandom(), name: .mockRandom())
+
+        // Then
+        let session = try RUMSessionMatcher
+            .groupMatchersBySessions(try core.waitAndReturnRUMEventMatchers())
+            .takeSingle()
+        let viewEvents = session.views.flatMap { $0.viewEvents }
+        XCTAssertFalse(viewEvents.isEmpty)
+        XCTAssertTrue(viewEvents.allSatisfy { $0.usr?.anonymousId != nil })
+    }
+
     func test_itDoesNotGenerateAnonymousIdentifierWhenDisabled() throws {
         enableRUM(trackAnonymousUser: false)
 

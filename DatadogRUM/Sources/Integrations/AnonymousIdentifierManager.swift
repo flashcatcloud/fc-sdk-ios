@@ -23,9 +23,14 @@ internal class AnonymousIdentifierManager: AnonymousIdentifierManaging {
         self.uuidGenerator = uuidGenerator
     }
 
+    /// The longest time to wait for the stored identifier.
+    internal static let readTimeout: TimeInterval = 0.1
+
     func manageAnonymousIdentifier(shouldTrack: Bool) {
         if shouldTrack {
+            let read = DispatchSemaphore(value: 0)
             featureScope.rumDataStore.value(forKey: .anonymousId) { [weak self] (anonymousId: String?) in
+                defer { read.signal() }
                 if let anonymousId {
                     self?.featureScope.set(anonymousId: anonymousId)
                 } else {
@@ -37,7 +42,9 @@ internal class AnonymousIdentifierManager: AnonymousIdentifierManaging {
             // RUM starts its session and the "ApplicationLaunch" view right after this returns. Wait for the
             // read above so the identifier is already in the SDK context when those first events are written;
             // otherwise a view that ends before the read completes never carries it.
-            featureScope.dataStore.flush()
+            // The wait is bounded: this runs on the main thread, and the read is queued behind the batch reads and
+            // writes of all features. After a timeout the identifier is set as soon as the read completes.
+            _ = read.wait(timeout: .now() + Self.readTimeout)
         } else {
             featureScope.rumDataStore.removeValue(forKey: .anonymousId)
             featureScope.set(anonymousId: nil)

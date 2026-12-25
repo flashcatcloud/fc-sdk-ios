@@ -52,6 +52,22 @@ class AnonymousIdentifierManagerTests: XCTestCase {
         XCTAssertEqual(featureScopeMock.anonymousId, storedId, "The first RUM events must see the stored identifier")
     }
 
+    func testWhenDataStoreIsBusy_itStopsWaitingAndSetsIdentifierLater() throws {
+        // Given
+        let queue = DispatchQueue(label: "data-store-mock")
+        featureScopeMock.dataStoreMock.queue = queue
+        queue.suspend()
+
+        // When
+        anonymousIdentifierManager.manageAnonymousIdentifier(shouldTrack: true)
+
+        // Then
+        XCTAssertNil(featureScopeMock.anonymousId)
+        queue.resume()
+        queue.sync {}
+        XCTAssertNotNil(featureScopeMock.anonymousId)
+    }
+
     func testWhenShouldNotTrack_itClearsAnonymousIdentifier() {
         anonymousIdentifierManager.manageAnonymousIdentifier(shouldTrack: false)
         XCTAssertNil(featureScopeMock.anonymousId)
