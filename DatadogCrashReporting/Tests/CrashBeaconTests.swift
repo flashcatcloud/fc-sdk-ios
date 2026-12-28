@@ -261,7 +261,7 @@ class CrashBeaconTests: XCTestCase {
         let payload = CrashBeacon.Payload(
             crashId: crashId, applicationId: "app", launchTime: 1_000, date: 2_000,
             crashType: "SIGSEGV", crashMessage: nil, sessionId: "s", sessionSampledForError: nil, viewId: "v", viewUrl: "u", viewName: "n",
-            usrAnonymousId: "a", usrId: nil, version: "1.0", env: "prod", service: "svc",
+            usrAnonymousId: "a", usrId: nil, version: "1.0", buildVersion: "42", env: "prod", service: "svc",
             osName: "iOS", osVersion: "18.0", deviceModel: "iPhone16,1", deviceType: "mobile",
             sdkVersion: "0.8.0", source: "ios", sourceType: "ios", arch: "arm64e",
             crashStack: "0   MyApp 0x0000000000001064 main + 4",
@@ -270,7 +270,7 @@ class CrashBeaconTests: XCTestCase {
         let json = try XCTUnwrap(JSONSerialization.jsonObject(with: JSONEncoder().encode(payload)) as? [String: Any])
 
         for key in ["crash_id", "application_id", "launch_time", "date", "crash_type", "session_id", "view_id",
-                    "view_url", "view_name", "usr_anonymous_id", "version", "env", "service", "os_name",
+                    "view_url", "view_name", "usr_anonymous_id", "version", "build_version", "env", "service", "os_name",
                     "os_version", "device_model", "device_type", "sdk_version", "source", "source_type", "arch",
                     "crash_stack", "crash_binary_images"] {
             XCTAssertNotNil(json[key], "missing \(key)")
@@ -291,6 +291,15 @@ class CrashBeaconTests: XCTestCase {
 
         let flutter = beacon.payload(signal: SIGSEGV, context: .mockWith(nativeSourceOverride: "flutter"), source: source)
         XCTAssertEqual(flutter.sourceType, "flutter", "As `FatalErrorBuilder` sets `error.source_type`")
+    }
+
+    func testPayloadTakesTheBuildVersionOfTheLateReport() throws {
+        let beacon = CrashBeacon(crashId: crashId, sender: RequestSenderMock())
+        let source = CrashBeaconSource(url: URL(string: "https://intake.example/crash")!, applicationID: "app")
+
+        let payload = beacon.payload(signal: SIGSEGV, context: .mockWith(version: "1.2.0", buildNumber: "1234"), source: source)
+        XCTAssertEqual(payload.version, "1.2.0")
+        XCTAssertEqual(payload.buildVersion, "1234", "As the late report's `build_version`, the app's build number")
     }
 
     // MARK: - Crashed thread stack

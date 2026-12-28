@@ -226,6 +226,7 @@ internal final class CrashBeacon {
             usrAnonymousId: context.userInfo?.anonymousId,
             usrId: context.userInfo?.id,
             version: context.version,
+            buildVersion: context.buildNumber,
             env: context.env,
             service: context.service,
             osName: lastView?.os?.name,
@@ -336,6 +337,8 @@ internal final class CrashBeacon {
         let usrAnonymousId: String?
         let usrId: String?
         let version: String
+        /// `build_version` of the late report's events: the app's build number (`CFBundleVersion`).
+        let buildVersion: String
         let env: String
         let service: String
         let osName: String?
@@ -386,6 +389,7 @@ internal final class CrashBeacon {
             case usrAnonymousId = "usr_anonymous_id"
             case usrId = "usr_id"
             case version
+            case buildVersion = "build_version"
             case env
             case service
             case osName = "os_name"
