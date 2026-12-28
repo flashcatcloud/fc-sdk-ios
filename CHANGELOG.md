@@ -26,6 +26,7 @@
   - When KSCrash has no stack for an uncaught C++ exception (one thrown on the thread KSCrash was installed on), the beacon carries the throw site the SDK's terminate handler recorded, as the late report does.
   - The beacon stays under 8 KB: frames are dropped from the bottom with the images only they referenced, and a stack that was cut short ends with a `\t... stack truncated` line.
   - KSCrash is now pinned to 2.5.1 in `Package.swift` too, as the callback reads KSCrash's crash context.
+- The crash beacon carries `build_version`, the app's build number (`CFBundleVersion`), as the late report's events do.
 
 ### Fixed
 
