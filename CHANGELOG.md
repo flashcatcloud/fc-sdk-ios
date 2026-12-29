@@ -9,6 +9,12 @@
 
 ## [Unreleased]
 
+---
+
+## [0.11.0] - 2026-12-28
+
+**Based on Datadog iOS SDK 3.6.0** (same upstream as 0.10.0, no upstream sync)
+
 ### Breaking Changes
 
 - The no-op Session Replay is removed: the SPM library `FlashcatSessionReplay-NoOp` and the `FlashcatSessionReplay-NoOp` podspec. Depend on `FlashcatSessionReplay` instead. An existing `SessionReplay.enable(with:)` call, which did nothing so far, then starts recording, for every sampled RUM session unless `replaySampleRate` is set (default 100).
