@@ -47,7 +47,7 @@ jobs:
 
   unit-tests:
     name: Unit Tests (iOS)
-    runs-on: macos-15
+    runs-on: macos-15-intel
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
@@ -81,7 +81,7 @@ jobs:
 
   validate-internal:
     name: Validate FlashcatInternal
-    runs-on: macos-15
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
         with:
@@ -112,7 +112,7 @@ jobs:
 
   validate-core:
     name: Validate FlashcatCore
-    runs-on: macos-15
+    runs-on: macos-15-intel
     needs: validate-internal
     steps:
       - uses: actions/checkout@v4
@@ -144,7 +144,7 @@ jobs:
 
   validate-modules:
     name: Validate ${{ matrix.module }}
-    runs-on: macos-15
+    runs-on: macos-15-intel
     needs: validate-internal
     strategy:
       fail-fast: false
@@ -186,7 +186,7 @@ jobs:
 
   publish-cocoapods-internal:
     name: Publish CocoaPods (Internal)
-    runs-on: macos-15
+    runs-on: macos-15-intel
     needs: [unit-tests, validate-internal, validate-core, validate-modules, release-notes]
     # Only run on tag push or manual workflow dispatch (not on publish-new branch push)
     if: ${{ (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && !inputs.dry_run) }}
@@ -236,7 +236,7 @@ jobs:
 
   publish-cocoapods-core:
     name: Publish CocoaPods (Core)
-    runs-on: macos-15
+    runs-on: macos-15-intel
     needs: publish-cocoapods-internal
     if: ${{ (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && !inputs.dry_run) }}
     steps:
@@ -276,7 +276,7 @@ jobs:
 
   publish-cocoapods-modules:
     name: Publish CocoaPods (Modules)
-    runs-on: macos-15
+    runs-on: macos-15-intel
     needs: publish-cocoapods-core
     if: ${{ (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && !inputs.dry_run) }}
     strategy:
