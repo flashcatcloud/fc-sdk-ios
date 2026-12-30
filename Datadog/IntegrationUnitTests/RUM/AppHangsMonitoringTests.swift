@@ -136,6 +136,34 @@ class AppHangsMonitoringTests: XCTestCase {
         XCTAssertNil(appHangError.error.binaryImages,  "Binary Images should be unavailable as CrashReporting was not enabled")
     }
 
+    func testGivenFatalAppHangRecordedByPreviousProcess_whenRUMIsEnabled_itSendsTheAppHangError() throws {
+        // Given
+        let pendingHang = FatalAppHang(
+            processID: UUID(), // another process
+            hang: .mockWith(startDate: Date()),
+            serverTimeOffset: 0,
+            lastRUMView: .mockRandom(),
+            trackingConsent: .granted,
+            appLaunchDate: nil
+        )
+        let dataStore = core.scope(for: RUMFeature.self).rumDataStore
+        dataStore.setValue(pendingHang, forKey: .fatalAppHangKey)
+        core.scope(for: RUMFeature.self).dataStore.flush()
+
+        // When
+        rumConfig.trackAnonymousUser = true
+        mainQueue.sync {
+            RUM.enable(with: rumConfig, in: core)
+        }
+
+        // Then
+        core.scope(for: RUMFeature.self).dataStore.flush()
+        let errors = core.waitAndReturnEvents(ofFeature: RUMFeature.name, ofType: RUMErrorEvent.self, timeout: .now() + 5)
+        let fatalHangError = try XCTUnwrap(errors.first, "The fatal App Hang of the previous process must be sent")
+        XCTAssertEqual(fatalHangError.error.category, .appHang)
+        XCTAssertEqual(fatalHangError.error.isCrash, true)
+    }
+
     private func flushHangsMonitoring() throws {
         mainQueue.sync {} // flush the mock main queue (by awaiting the next task after the hang)
 

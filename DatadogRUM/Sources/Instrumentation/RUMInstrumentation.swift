@@ -164,7 +164,8 @@ internal final class RUMInstrumentation: RUMCommandPublisher {
         self.viewControllerSwizzler?.swizzle()
         self.uiApplicationSwizzler?.swizzle()
         self.longTasks?.start()
-        self.appHangs?.start()
+        // `appHangs` is started by `RUM.enable(with:)` once RUM is registered, as it sends the fatal App Hang of the
+        // previous process, which can only be written by a registered feature.
         self.memoryWarningMonitor?.start()
     }
 
