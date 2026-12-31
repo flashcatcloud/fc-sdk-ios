@@ -14,8 +14,8 @@ final class CALayerSwizzlerTests: XCTestCase {
     // swiftlint:disable:next implicitly_unwrapped_optional
     private var layerSwizzler: CALayerSwizzler!
 
-    override func setUp() async throws {
-        try await super.setUp()
+    override func setUpWithError() throws {
+        try super.setUpWithError()
         layerSwizzler = try CALayerSwizzler(observer: layerObserverMock)
         layerSwizzler.swizzle()
     }
