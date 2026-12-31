@@ -17,8 +17,8 @@ final class ScreenChangeMonitorTests: XCTestCase {
     private var screenChangeMonitor: ScreenChangeMonitor<TestTimeProvider>!
     private var snapshots: [CALayerChangeSnapshot] = []
 
-    override func setUp() async throws {
-        try await super.setUp()
+    override func setUpWithError() throws {
+        try super.setUpWithError()
 
         screenChangeMonitor = try ScreenChangeMonitor(
             minimumDeliveryInterval: 0.1,
