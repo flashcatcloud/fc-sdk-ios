@@ -9,6 +9,12 @@
 
 ## [Unreleased]
 
+---
+
+## [0.11.1] - 2026-12-31
+
+**Based on Datadog iOS SDK 3.6.0** (same upstream as 0.11.0, no upstream sync)
+
 ### Fixed
 
 - A fatal App Hang (the app was killed while its main thread was hanging) is reported again on the next launch. In 0.11.0 it was dropped.
