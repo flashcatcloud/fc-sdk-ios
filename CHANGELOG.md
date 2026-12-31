@@ -9,6 +9,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- A fatal App Hang (the app was killed while its main thread was hanging) is reported again on the next launch. In 0.11.0 it was dropped.
+
 ---
 
 ## [0.11.0] - 2026-12-28
