@@ -46,7 +46,7 @@ public enum RUM {
         try core.register(feature: rum)
 
         // Start App Hangs monitoring after registration: it first sends the fatal App Hang of the previous process,
-        // and RUM events are dropped until RUM is registered.
+        // and RUM events are dropped until RUM is registered. Hangs during `RUMFeature` initialization are not tracked.
         rum.instrumentation.appHangs?.start()
 
         // If resource tracking is configured, register URLSessionHandler to enable network instrumentation:
