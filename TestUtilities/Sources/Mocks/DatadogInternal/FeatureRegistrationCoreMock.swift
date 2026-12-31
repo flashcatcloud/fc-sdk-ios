@@ -23,16 +23,18 @@ import Foundation
 /// before you consider adding it here.
 public class FeatureRegistrationCoreMock: DatadogCoreProtocol {
     /// Counts references to this mock, so we can test if there are no memory leaks.
+    /// Instances can be released on any thread.
+    @ReadWriteLock
     public private(set) static var referenceCount = 0
 
     public internal(set) var registeredFeatures: [DatadogFeature] = []
 
     public init() {
-        FeatureRegistrationCoreMock.referenceCount += 1
+        FeatureRegistrationCoreMock._referenceCount.mutate { $0 += 1 }
     }
 
     deinit {
-        FeatureRegistrationCoreMock.referenceCount -= 1
+        FeatureRegistrationCoreMock._referenceCount.mutate { $0 -= 1 }
     }
 
     // MARK: - Supported

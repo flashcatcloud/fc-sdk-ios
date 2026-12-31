@@ -20,6 +20,10 @@ internal class DatadogTestsObserver: NSObject, XCTestObservation {
 
     // MARK: - Checking Tests Integrity
 
+    /// How long the checks may take to be fulfilled after a test. Work still finishing on a background queue can hold
+    /// a reference to the core for a moment after the test returns; only a reference that outlives this is a leak.
+    private static let gracePeriod: TimeInterval = 5
+
     /// A list of checks ensuring global state integrity before and after each tests.
     private let checks: [TestIntegrityCheck] = [
         .init(
@@ -142,7 +146,21 @@ internal class DatadogTestsObserver: NSObject, XCTestObservation {
     }
 
     private func performIntegrityChecks(after testCase: XCTestCase) {
-        let failedChecks = checks.filter { $0.assert() == false }
+        let start = Date()
+        let deadline = start.addingTimeInterval(Self.gracePeriod)
+        var failedChecks = checks.filter { $0.assert() == false }
+        let initiallyFailedChecks = failedChecks
+        while !failedChecks.isEmpty && Date() < deadline {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.01)) // also lets work queued on the main thread finish
+            failedChecks = checks.filter { $0.assert() == false } // the work run meanwhile can break other checks
+        }
+
+        if !initiallyFailedChecks.isEmpty && failedChecks.isEmpty {
+            // Make slow releases visible, so a reference held for longer and longer is noticed before it exceeds the grace period.
+            let waitedMs = Int(Date().timeIntervalSince(start) * 1_000)
+            let problems = initiallyFailedChecks.map { "\($0.problem)" }.joined(separator: ", ")
+            print("🐶⏳ `\(testCase.name)`: integrity checks fulfilled after \(waitedMs) ms (\(problems))")
+        }
 
         if !failedChecks.isEmpty {
             var message = """

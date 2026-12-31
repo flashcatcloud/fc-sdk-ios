@@ -28,6 +28,8 @@ import DatadogInternal
 public final class DatadogCoreProxy: DatadogCoreProtocol {
     /// Counts references to `DatadogCoreProxy` instances, so we can prevent memory
     /// leaks of SDK core in `DatadogTestsObserver`.
+    /// Instances can be released on any thread.
+    @ReadWriteLock
     public private(set) static var referenceCount = 0
 
     /// The SDK core managed by this proxy.
@@ -61,11 +63,11 @@ public final class DatadogCoreProxy: DatadogCoreProtocol {
 
         // override the message-bus's core instance
         core.bus.connect(core: self)
-        DatadogCoreProxy.referenceCount += 1
+        DatadogCoreProxy._referenceCount.mutate { $0 += 1 }
     }
 
     deinit {
-        DatadogCoreProxy.referenceCount -= 1
+        DatadogCoreProxy._referenceCount.mutate { $0 -= 1 }
     }
 
     public var context: DatadogContext {
