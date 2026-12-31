@@ -146,11 +146,20 @@ internal class DatadogTestsObserver: NSObject, XCTestObservation {
     }
 
     private func performIntegrityChecks(after testCase: XCTestCase) {
-        let deadline = Date().addingTimeInterval(Self.gracePeriod)
+        let start = Date()
+        let deadline = start.addingTimeInterval(Self.gracePeriod)
         var failedChecks = checks.filter { $0.assert() == false }
+        let initiallyFailedChecks = failedChecks
         while !failedChecks.isEmpty && Date() < deadline {
             RunLoop.current.run(until: Date().addingTimeInterval(0.01)) // also lets work queued on the main thread finish
-            failedChecks = failedChecks.filter { $0.assert() == false }
+            failedChecks = checks.filter { $0.assert() == false } // the work run meanwhile can break other checks
+        }
+
+        if !initiallyFailedChecks.isEmpty && failedChecks.isEmpty {
+            // Make slow releases visible, so a reference held for longer and longer is noticed before it exceeds the grace period.
+            let waitedMs = Int(Date().timeIntervalSince(start) * 1_000)
+            let problems = initiallyFailedChecks.map { "\($0.problem)" }.joined(separator: ", ")
+            print("🐶⏳ `\(testCase.name)`: integrity checks fulfilled after \(waitedMs) ms (\(problems))")
         }
 
         if !failedChecks.isEmpty {
